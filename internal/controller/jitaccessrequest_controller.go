@@ -49,7 +49,7 @@ func (r *JITAccessRequestReconciler) now() time.Time {
 // Reconcile delivers approval prompts and schedules decision and retention deadlines.
 func (r *JITAccessRequestReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var q jit.JITAccessRequest
-	if err := r.APIReader.Get(ctx, req.NamespacedName, &q); err != nil {
+	if err := r.Get(ctx, req.NamespacedName, &q); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if q.DeletionTimestamp != nil {
@@ -109,8 +109,8 @@ func (r *JITAccessRequestReconciler) validPolicy(ctx context.Context, s jit.Requ
 		p.Spec.ExecutionServiceAccount == s.ExecutionServiceAccount && slices.Contains(p.Spec.Subjects, s.Caller), nil
 }
 
-func (r *JITAccessRequestReconciler) notify(ctx context.Context, q *jit.JITAccessRequest) error {
-	gateway, err := approval.GatewayForRequest(ctx, r.APIReader, q)
+func (r *JITAccessRequestReconciler) notify(ctx context.Context, cached *jit.JITAccessRequest) error {
+	gateway, err := approval.GatewayForRequest(ctx, r.APIReader, cached)
 	if err != nil {
 		return err
 	}
@@ -118,7 +118,17 @@ func (r *JITAccessRequestReconciler) notify(ctx context.Context, q *jit.JITAcces
 	if err != nil {
 		return err
 	}
-	if provider.Matches(q.Status.Prompt) || !r.now().Before(q.Spec.ExpiresAt.Time) {
+	if provider.Matches(cached.Status.Prompt) {
+		return nil
+	}
+	// Unlike status writes and deletes, an external send has no resourceVersion
+	// precondition. Refresh first; the validated spec is immutable for this UID.
+	q := &jit.JITAccessRequest{}
+	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(cached), q); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if q.UID != cached.UID || q.DeletionTimestamp != nil || q.Status.Decision != "" ||
+		provider.Matches(q.Status.Prompt) || !r.now().Before(q.Spec.ExpiresAt.Time) {
 		return nil
 	}
 	receipt, err := provider.Send(ctx, q)

@@ -7,12 +7,63 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	jit "github.com/Amir-Ahmad/kube-jit/api/v1alpha1"
 	"github.com/Amir-Ahmad/kube-jit/internal/approval"
 )
+
+func TestCachedRequestLifecycle(t *testing.T) {
+	r, p := withGateway(t)
+	q := request(t, r)
+	q.Status.Prompt = &jit.PromptReceipt{Provider: "test", DestinationID: "channel-A"}
+	require.NoError(t, r.Status().Update(t.Context(), q))
+	r.APIReader = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if _, ok := obj.(*jit.JITAccessRequest); ok {
+			t.Fatal("unexpected live request read")
+		}
+		return c.Get(ctx, key, obj, opts...)
+	}})
+	r.Retention = time.Hour
+	now := r.now()
+	r.clock = func() time.Time { return now }
+	for _, wait := range []time.Duration{time.Minute, 0, time.Hour, 0} {
+		res, err := r.Reconcile(t.Context(), req)
+		require.NoError(t, err)
+		require.Equal(t, wait, res.RequeueAfter)
+		now = now.Add(wait)
+	}
+	require.Zero(t, p.sends)
+	require.True(t, apierrors.IsNotFound(r.Get(t.Context(), req.NamespacedName, q)))
+}
+
+func TestStalePendingCacheDoesNotSend(t *testing.T) {
+	for name, mutate := range map[string]func(*jit.JITAccessRequest){
+		"decided":     func(q *jit.JITAccessRequest) { q.Status.Decision = "Denied" },
+		"terminating": func(q *jit.JITAccessRequest) { now := metav1.Now(); q.DeletionTimestamp = &now },
+		"replaced":    func(q *jit.JITAccessRequest) { q.UID = "replacement" },
+		"delivered": func(q *jit.JITAccessRequest) {
+			q.Status.Prompt = &jit.PromptReceipt{Provider: "test", DestinationID: "channel-A"}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, p := withGateway(t)
+			r.APIReader = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				err := c.Get(ctx, key, obj, opts...)
+				if q, ok := obj.(*jit.JITAccessRequest); ok && err == nil {
+					mutate(q)
+				}
+				return err
+			}})
+			_, err := r.Reconcile(t.Context(), req)
+			require.NoError(t, err)
+			require.Zero(t, p.sends)
+		})
+	}
+}
 
 func TestPolicyBinding(t *testing.T) {
 	r := fixture(t)
