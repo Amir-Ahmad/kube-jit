@@ -165,8 +165,9 @@ spec:
           status:
             properties:
               approverID:
-                format: int64
-                type: integer
+                description: ApproverID is a provider-qualified identity, for example
+                  telegram:44.
+                type: string
               decidedAt:
                 format: date-time
                 type: string
@@ -179,23 +180,24 @@ spec:
                 - Denied
                 - Expired
                 type: string
-              telegramMessage:
-                description: TelegramMessage binds callbacks to the prompt sent for
-                  this request.
+              prompt:
+                description: |-
+                  PromptReceipt binds callbacks to one delivered prompt. IDs are opaque to the
+                  controller and must not contain credentials.
                 properties:
-                  botID:
-                    format: int64
-                    type: integer
-                  chatID:
-                    format: int64
-                    type: integer
+                  accountID:
+                    type: string
+                  destinationID:
+                    type: string
                   messageID:
-                    format: int64
-                    type: integer
+                    minLength: 1
+                    type: string
+                  provider:
+                    minLength: 1
+                    type: string
                 required:
-                - botID
-                - chatID
                 - messageID
+                - provider
                 type: object
               validUntil:
                 description: ValidUntil is the exclusive end of a timed grant.

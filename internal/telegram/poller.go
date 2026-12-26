@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	jit "github.com/Amir-Ahmad/kube-jit/api/v1alpha1"
+	"github.com/Amir-Ahmad/kube-jit/internal/approval"
 )
 
 const (
@@ -25,21 +26,10 @@ const (
 	credentialTTL = 30 * time.Second
 )
 
-// Decision is an authenticated button selection. The controller checks whether
-// the policy still permits the action and duration before writing status.
-type Decision struct {
-	Action     string
-	ApproverID int64
-	Minutes    int32
-}
-
-// DecisionHandler reports whether a decision was accepted. Errors cause retries.
-type DecisionHandler func(context.Context, *jit.JITAccessRequest, Decision) (bool, error)
-
 type poller struct {
 	cache     client.Reader
 	apiReader client.Reader
-	handle    DecisionHandler
+	handle    approval.DecisionHandler
 	rotated   chan<- event.GenericEvent
 
 	gateways map[client.ObjectKey]cachedGateway
@@ -62,7 +52,7 @@ type botState struct {
 	attempts  map[int64]int
 }
 
-func newPoller(cache, apiReader client.Reader, handle DecisionHandler, rotated chan<- event.GenericEvent) *poller {
+func newPoller(cache, apiReader client.Reader, handle approval.DecisionHandler, rotated chan<- event.GenericEvent) *poller {
 	return &poller{
 		cache: cache, apiReader: apiReader, handle: handle, rotated: rotated,
 		gateways: make(map[client.ObjectKey]cachedGateway),
@@ -72,7 +62,7 @@ func newPoller(cache, apiReader client.Reader, handle DecisionHandler, rotated c
 }
 
 // SetupWithManager registers one bot-wide update consumer on the elected manager.
-func SetupWithManager(mgr ctrl.Manager, handle DecisionHandler, rotated chan<- event.GenericEvent) error {
+func SetupWithManager(mgr ctrl.Manager, handle approval.DecisionHandler, rotated chan<- event.GenericEvent) error {
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &jit.JITAccessRequest{}, pendingIndex, pendingPrompt); err != nil {
 		return err
 	}
@@ -85,7 +75,8 @@ func isPending(q *jit.JITAccessRequest) bool {
 
 func pendingPrompt(o client.Object) []string {
 	// Include requests whose receipt hasn't reached the informer yet.
-	if isPending(o.(*jit.JITAccessRequest)) {
+	q := o.(*jit.JITAccessRequest)
+	if isPending(q) && (q.Status.Prompt == nil || q.Status.Prompt.Provider == providerName) {
 		return []string{"pending"}
 	}
 	return nil
@@ -120,7 +111,11 @@ func (p *poller) gateway(ctx context.Context, key client.ObjectKey) (*Bot, bool,
 	if entry, ok := p.gateways[key]; ok && entry.version == g.ResourceVersion && time.Now().Before(entry.refreshAt) {
 		return entry.bot, false, nil
 	}
-	b, err := loadBot(ctx, p.apiReader, &g)
+	if g.Spec.Telegram == nil {
+		delete(p.gateways, key)
+		return nil, false, nil
+	}
+	b, err := NewBot(ctx, p.apiReader, &g)
 	p.gateways[key] = cachedGateway{version: g.ResourceVersion, refreshAt: time.Now().Add(credentialTTL), bot: b}
 	return b, true, err
 }
@@ -135,8 +130,8 @@ func (p *poller) pollOnce(ctx context.Context) error {
 	for i := range pending.Items {
 		q := &pending.Items[i]
 		keys[string(q.UID)] = client.ObjectKeyFromObject(q)
-		if q.Status.TelegramMessage != nil {
-			key := gatewayKey(q)
+		if q.Status.Prompt != nil {
+			key := client.ObjectKey{Namespace: q.Namespace, Name: q.Spec.Approval.ApprovalGatewayRef.Name}
 			gateways[key] = append(gateways[key], q)
 		}
 	}
@@ -153,7 +148,7 @@ func (p *poller) pollOnce(ctx context.Context) error {
 		}
 		if refreshed && p.rotated != nil {
 			for _, q := range requests {
-				if !b.Matches(q.Status.TelegramMessage) {
+				if !b.Matches(q.Status.Prompt) {
 					// The Secret may have rotated to a different bot without a gateway event.
 					select {
 					case p.rotated <- event.GenericEvent{Object: q}:
@@ -279,7 +274,14 @@ func (p *poller) dispatch(ctx context.Context, key client.ObjectKey, source *Bot
 	if string(q.UID) != uid || !isPending(&q) {
 		return false, nil
 	}
-	b, err := ForRequest(ctx, p.apiReader, &q)
+	gateway, err := approval.GatewayForRequest(ctx, p.apiReader, &q)
+	if err != nil {
+		return false, err
+	}
+	if gateway.Spec.Telegram == nil {
+		return false, nil
+	}
+	b, err := NewBot(ctx, p.apiReader, gateway)
 	if err != nil {
 		return false, err
 	}
@@ -288,14 +290,14 @@ func (p *poller) dispatch(ctx context.Context, key client.ObjectKey, source *Bot
 	}
 	// Both initial delivery and a replacement after a gateway change can
 	// race the status write. Never authorize against the wrong receipt.
-	msg := q.Status.TelegramMessage
-	if !b.Matches(msg) {
+	id, ok := b.messageID(q.Status.Prompt)
+	if !ok {
 		return false, errNotReady
 	}
-	if msg.MessageID != cb.Message.ID {
+	if id != cb.Message.ID {
 		return false, nil
 	}
-	d := Decision{ApproverID: cb.From.ID}
+	d := approval.Decision{ApproverID: providerName + ":" + strconv.FormatInt(cb.From.ID, 10)}
 	switch action {
 	case "once":
 		d.Action = "ApprovedOnce"

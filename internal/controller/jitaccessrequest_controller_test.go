@@ -12,7 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	jit "github.com/Amir-Ahmad/kube-jit/api/v1alpha1"
-	"github.com/Amir-Ahmad/kube-jit/internal/telegram"
+	"github.com/Amir-Ahmad/kube-jit/internal/approval"
 )
 
 var req = ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "proxy", Name: "request"}}
@@ -33,7 +33,7 @@ func fixture(t *testing.T) *JITAccessRequestReconciler {
 			PolicyRef:               jit.PolicyRef{Name: "edit", UID: "policy", Generation: 2},
 			Approval: jit.Approval{
 				Mode:               "Manual",
-				ApprovalGatewayRef: &jit.NameRef{Name: "telegram"},
+				ApprovalGatewayRef: &jit.NameRef{Name: "team"},
 				AllowedMinutes:     []int32{15},
 			},
 			ExpiresAt: metav1.NewTime(now.Add(time.Minute)),
@@ -48,7 +48,7 @@ func fixture(t *testing.T) *JITAccessRequestReconciler {
 		},
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(q).WithObjects(q, p).Build()
-	return &JITAccessRequestReconciler{Client: c, APIReader: c, Scheme: scheme, clock: func() time.Time { return now }}
+	return &JITAccessRequestReconciler{Client: c, APIReader: c, clock: func() time.Time { return now }}
 }
 
 func request(t *testing.T, r *JITAccessRequestReconciler) *jit.JITAccessRequest {
@@ -58,6 +58,17 @@ func request(t *testing.T, r *JITAccessRequestReconciler) *jit.JITAccessRequest 
 		t.Fatal(err)
 	}
 	return &q
+}
+
+func withPrompt(t *testing.T) *JITAccessRequestReconciler {
+	t.Helper()
+	r := fixture(t)
+	q := request(t, r)
+	q.Status.Prompt = &jit.PromptReceipt{Provider: "test", MessageID: "msg-5"}
+	if err := r.Status().Update(t.Context(), q); err != nil {
+		t.Fatal(err)
+	}
+	return r
 }
 
 func TestDecisions(t *testing.T) {
@@ -74,9 +85,9 @@ func TestDecisions(t *testing.T) {
 		{"invalid action", "Unknown", 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := fixture(t)
-			d := telegram.Decision{Action: tc.action, Minutes: tc.minutes, ApproverID: 44}
-			ok, err := r.decide(t.Context(), request(t, r), d)
+			r := withPrompt(t)
+			d := approval.Decision{Action: tc.action, Minutes: tc.minutes, ApproverID: "test:T123:U44"}
+			ok, err := r.Decide(t.Context(), request(t, r), d)
 			if err != nil || ok != tc.accepted {
 				t.Fatalf("accepted=%v err=%v", ok, err)
 			}
@@ -87,7 +98,7 @@ func TestDecisions(t *testing.T) {
 				}
 				return
 			}
-			if s.Decision != tc.action || s.ApproverID != 44 || s.DecidedAt == nil {
+			if s.Decision != tc.action || s.ApproverID != d.ApproverID || s.DecidedAt == nil {
 				t.Fatalf("unexpected status: %+v", s)
 			}
 			if tc.minutes > 0 {
@@ -108,13 +119,23 @@ func TestDecisions(t *testing.T) {
 	}
 }
 
+func TestDecisionRequiresMatchingProvider(t *testing.T) {
+	r := withPrompt(t)
+	for _, id := range []string{"", "test:", "U44", "other:U44"} {
+		ok, err := r.Decide(t.Context(), request(t, r), approval.Decision{Action: "ApprovedOnce", ApproverID: id})
+		if err != nil || ok || request(t, r).Status.Decision != "" {
+			t.Fatalf("approver=%q accepted=%v err=%v", id, ok, err)
+		}
+	}
+}
+
 func TestConcurrentDecision(t *testing.T) {
-	r := fixture(t)
+	r := withPrompt(t)
 	stale := request(t, r)
-	if ok, err := r.decide(t.Context(), request(t, r), telegram.Decision{Action: "Denied", ApproverID: 44}); !ok || err != nil {
+	if ok, err := r.Decide(t.Context(), request(t, r), approval.Decision{Action: "Denied", ApproverID: "test:U44"}); !ok || err != nil {
 		t.Fatalf("first decision: accepted=%v err=%v", ok, err)
 	}
-	ok, err := r.decide(t.Context(), stale, telegram.Decision{Action: "ApprovedOnce", ApproverID: 45})
+	ok, err := r.Decide(t.Context(), stale, approval.Decision{Action: "ApprovedOnce", ApproverID: "test:U45"})
 	if ok || !apierrors.IsConflict(err) || request(t, r).Status.Decision != "Denied" {
 		t.Fatalf("stale decision: accepted=%v err=%v", ok, err)
 	}
@@ -123,7 +144,7 @@ func TestConcurrentDecision(t *testing.T) {
 func TestStaleOrExpired(t *testing.T) {
 	for _, want := range []string{"Denied", "Expired"} {
 		t.Run(want, func(t *testing.T) {
-			r := fixture(t)
+			r := withPrompt(t)
 			q := request(t, r)
 			if want == "Denied" {
 				var p jit.JITAccessPolicy
@@ -137,12 +158,12 @@ func TestStaleOrExpired(t *testing.T) {
 			} else {
 				r.clock = func() time.Time { return q.Spec.ExpiresAt.Time }
 			}
-			d := telegram.Decision{Action: "ApprovedTimed", ApproverID: 44, Minutes: 15}
-			if ok, err := r.decide(t.Context(), q, d); err != nil || ok {
+			d := approval.Decision{Action: "ApprovedTimed", ApproverID: "test:U44", Minutes: 15}
+			if ok, err := r.Decide(t.Context(), q, d); err != nil || ok {
 				t.Fatalf("accepted=%v err=%v", ok, err)
 			}
 			s := request(t, r).Status
-			if s.Decision != want || s.ValidUntil != nil || s.ApproverID != 0 {
+			if s.Decision != want || s.ValidUntil != nil || s.ApproverID != "" {
 				t.Fatalf("unexpected status: %+v", s)
 			}
 		})

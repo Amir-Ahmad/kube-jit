@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	jit "github.com/Amir-Ahmad/kube-jit/api/v1alpha1"
+	"github.com/Amir-Ahmad/kube-jit/internal/approval"
 )
 
 func fixture(t *testing.T) (*poller, *Bot, client.ObjectKey) {
@@ -26,9 +27,9 @@ func fixture(t *testing.T) (*poller, *Bot, client.ObjectKey) {
 	}
 	q := &jit.JITAccessRequest{ObjectMeta: metav1.ObjectMeta{Namespace: "proxy", Name: "request", UID: "uid"}}
 	q.Spec.Approval.ApprovalGatewayRef = &jit.NameRef{Name: "telegram"}
-	q.Status.TelegramMessage = &jit.TelegramMessage{BotID: 123, ChatID: -1, MessageID: 5}
+	q.Status.Prompt = &jit.PromptReceipt{Provider: "telegram", AccountID: "123", DestinationID: "-1", MessageID: "5"}
 	g := &jit.JITApprovalGateway{ObjectMeta: metav1.ObjectMeta{Namespace: q.Namespace, Name: "telegram"}}
-	g.Spec.Telegram = jit.Telegram{
+	g.Spec.Telegram = &jit.Telegram{
 		ChatID:            -1,
 		ApproverIDs:       []int64{44},
 		BotTokenSecretRef: corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "bot"}, Key: "custom"},
@@ -38,7 +39,7 @@ func fixture(t *testing.T) (*poller, *Bot, client.ObjectKey) {
 		Data:       map[string][]byte{"custom": []byte(token)},
 	}
 	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(q).WithIndex(q, pendingIndex, pendingPrompt).WithObjects(q, g, secret).Build()
-	b, err := ForRequest(t.Context(), c, q)
+	b, err := NewBot(t.Context(), c, g)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,8 +61,8 @@ func TestDispatch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, b, key := fixture(t)
-			var got Decision
-			p.handle = func(_ context.Context, _ *jit.JITAccessRequest, d Decision) (bool, error) {
+			var got approval.Decision
+			p.handle = func(_ context.Context, _ *jit.JITAccessRequest, d approval.Decision) (bool, error) {
 				got = d
 				return true, nil
 			}
@@ -92,14 +93,14 @@ func TestRetryUntilDecisionRecorded(t *testing.T) {
 		}
 	})
 	conflict := errors.New("conflict")
-	p.handle = func(context.Context, *jit.JITAccessRequest, Decision) (bool, error) { return false, conflict }
+	p.handle = func(context.Context, *jit.JITAccessRequest, approval.Decision) (bool, error) { return false, conflict }
 	s := &botState{offset: 8, namespace: key.Namespace}
 	err := p.pollBot(t.Context(), b, keys, s)
 	if !errors.Is(err, conflict) || s.offset != 8 || answered != 0 {
 		t.Fatalf("offset=%d answered=%d err=%v", s.offset, answered, err)
 	}
-	p.handle = func(_ context.Context, q *jit.JITAccessRequest, d Decision) (bool, error) {
-		if q.UID != "uid" || d != (Decision{Action: "ApprovedTimed", ApproverID: 44, Minutes: 15}) {
+	p.handle = func(_ context.Context, q *jit.JITAccessRequest, d approval.Decision) (bool, error) {
+		if q.UID != "uid" || d != (approval.Decision{Action: "ApprovedTimed", ApproverID: "telegram:44", Minutes: 15}) {
 			t.Fatalf("unexpected decision: %+v", d)
 		}
 		return true, nil

@@ -19,6 +19,8 @@ import (
 	jit "github.com/Amir-Ahmad/kube-jit/api/v1alpha1"
 )
 
+const providerName = "telegram"
+
 // Bot is a Telegram client configured for a single approval gateway.
 type Bot struct {
 	config jit.Telegram
@@ -29,24 +31,12 @@ type Bot struct {
 
 var tokenFormat = regexp.MustCompile(`^([1-9][0-9]*):[a-zA-Z0-9_-]+$`)
 
-func gatewayKey(q *jit.JITAccessRequest) client.ObjectKey {
-	return client.ObjectKey{Namespace: q.Namespace, Name: q.Spec.Approval.ApprovalGatewayRef.Name}
-}
-
-// ForRequest resolves the gateway and its Secret directly for delivery and authorization.
-func ForRequest(ctx context.Context, reader client.Reader, q *jit.JITAccessRequest) (*Bot, error) {
-	if q.Spec.Approval.ApprovalGatewayRef == nil {
-		return nil, errors.New("missing approval gateway reference")
-	}
-	var gateway jit.JITApprovalGateway
-	if err := reader.Get(ctx, gatewayKey(q), &gateway); err != nil {
-		return nil, err
-	}
-	return loadBot(ctx, reader, &gateway)
-}
-
-func loadBot(ctx context.Context, reader client.Reader, gateway *jit.JITApprovalGateway) (*Bot, error) {
+// NewBot resolves the gateway's credentials directly from its Secret.
+func NewBot(ctx context.Context, reader client.Reader, gateway *jit.JITApprovalGateway) (*Bot, error) {
 	config := gateway.Spec.Telegram
+	if config == nil {
+		return nil, errors.New("missing Telegram configuration")
+	}
 	ref := config.BotTokenSecretRef
 	var secret corev1.Secret
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: gateway.Namespace, Name: ref.Name}, &secret); err != nil {
@@ -55,7 +45,7 @@ func loadBot(ctx context.Context, reader client.Reader, gateway *jit.JITApproval
 	if gateway.DeletionTimestamp != nil || secret.DeletionTimestamp != nil {
 		return nil, errors.New("gateway or Secret is terminating")
 	}
-	return newBot(config, string(secret.Data[ref.Key]))
+	return newBot(*config, string(secret.Data[ref.Key]))
 }
 
 func newBot(t jit.Telegram, token string) (*Bot, error) {
@@ -73,9 +63,27 @@ func newBot(t jit.Telegram, token string) (*Bot, error) {
 	}}, nil
 }
 
+func (b *Bot) receipt(id int64) jit.PromptReceipt {
+	return jit.PromptReceipt{
+		Provider:      providerName,
+		AccountID:     strconv.FormatInt(b.id, 10),
+		DestinationID: strconv.FormatInt(b.config.ChatID, 10),
+		MessageID:     strconv.FormatInt(id, 10),
+	}
+}
+
+func (b *Bot) messageID(msg *jit.PromptReceipt) (int64, bool) {
+	if msg == nil {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(msg.MessageID, 10, 64)
+	return id, err == nil && id > 0 && *msg == b.receipt(id)
+}
+
 // Matches reports whether a persisted prompt belongs to the current bot and chat.
-func (b *Bot) Matches(msg *jit.TelegramMessage) bool {
-	return msg != nil && msg.BotID == b.id && msg.ChatID == b.config.ChatID
+func (b *Bot) Matches(msg *jit.PromptReceipt) bool {
+	_, ok := b.messageID(msg)
+	return ok
 }
 
 // Telegram puts the credential in the URL. Never return transport errors or response bodies.
@@ -136,7 +144,7 @@ type update struct {
 }
 
 // Send posts the approval prompt and returns its receipt for request status.
-func (b *Bot) Send(ctx context.Context, q *jit.JITAccessRequest) (*jit.TelegramMessage, error) {
+func (b *Bot) Send(ctx context.Context, q *jit.JITAccessRequest) (*jit.PromptReceipt, error) {
 	s := q.Spec
 	text := fmt.Sprintf("Kubernetes access request %s\nCaller: %s/%s\nPolicy: %s (generation %d)\nRun as: %s/%s\nOperation: %q %q %q\nRequest SHA256: %s\nDecide before: %s UTC\nApprove once authorizes only this exact request.",
 		q.Name, s.Caller.Namespace, s.Caller.Name, s.PolicyRef.Name, s.PolicyRef.Generation, s.ExecutionServiceAccount.Namespace, s.ExecutionServiceAccount.Name,
@@ -160,13 +168,18 @@ func (b *Bot) Send(ctx context.Context, q *jit.JITAccessRequest) (*jit.TelegramM
 	if msg.ID <= 0 || msg.Chat.ID != b.config.ChatID {
 		return nil, errors.New("invalid Telegram message receipt")
 	}
-	return &jit.TelegramMessage{BotID: b.id, ChatID: msg.Chat.ID, MessageID: msg.ID}, nil
+	receipt := b.receipt(msg.ID)
+	return &receipt, nil
 }
 
 // Disable removes the buttons on a known duplicate without deleting the audit text.
-func (b *Bot) Disable(ctx context.Context, msg *jit.TelegramMessage) error {
+func (b *Bot) Disable(ctx context.Context, msg *jit.PromptReceipt) error {
+	id, ok := b.messageID(msg)
+	if !ok {
+		return errors.New("invalid Telegram message receipt")
+	}
 	return b.call(ctx, "editMessageReplyMarkup", map[string]any{
-		"chat_id": msg.ChatID, "message_id": msg.MessageID,
+		"chat_id": b.config.ChatID, "message_id": id,
 		"reply_markup": map[string]any{"inline_keyboard": [][]button{}},
 	}, nil)
 }

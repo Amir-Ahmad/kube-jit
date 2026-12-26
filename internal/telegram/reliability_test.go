@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	jit "github.com/Amir-Ahmad/kube-jit/api/v1alpha1"
+	"github.com/Amir-Ahmad/kube-jit/internal/approval"
 )
 
 const goodUpdate = `{"update_id":9,"callback_query":{"id":"good","message":{"message_id":5,"chat":{"id":-1}},"data":"uid:once","from":{"id":44}}}`
@@ -30,7 +31,7 @@ func TestCallbackBeforeCacheObservesReceipt(t *testing.T) {
 		return reply("true")
 	})
 	calls := 0
-	p.handle = func(context.Context, *jit.JITAccessRequest, Decision) (bool, error) {
+	p.handle = func(context.Context, *jit.JITAccessRequest, approval.Decision) (bool, error) {
 		calls++
 		return true, nil
 	}
@@ -60,7 +61,7 @@ func TestBrokenRequestDoesNotBlockBatch(t *testing.T) {
 		return reply("true")
 	})
 	calls := 0
-	p.handle = func(context.Context, *jit.JITAccessRequest, Decision) (bool, error) {
+	p.handle = func(context.Context, *jit.JITAccessRequest, approval.Decision) (bool, error) {
 		calls++
 		return true, nil
 	}
@@ -81,8 +82,8 @@ func TestClickBeforeReceiptWrite(t *testing.T) {
 	var q jit.JITAccessRequest
 	c := p.cache.(client.Client)
 	require.NoError(t, c.Get(t.Context(), key, &q))
-	msg := q.Status.TelegramMessage
-	q.Status.TelegramMessage = nil
+	msg := q.Status.Prompt
+	q.Status.Prompt = nil
 	require.NoError(t, c.Status().Update(t.Context(), &q))
 	require.NotEmpty(t, pendingPrompt(&q))
 	b.http.Transport = transport(func(req *http.Request) (*http.Response, error) {
@@ -92,16 +93,56 @@ func TestClickBeforeReceiptWrite(t *testing.T) {
 		return reply("true")
 	})
 	calls := 0
-	p.handle = func(context.Context, *jit.JITAccessRequest, Decision) (bool, error) { calls++; return true, nil }
+	p.handle = func(context.Context, *jit.JITAccessRequest, approval.Decision) (bool, error) {
+		calls++
+		return true, nil
+	}
 	s := &botState{namespace: key.Namespace, offset: 9}
 	keys := map[string]client.ObjectKey{"uid": key}
 	require.ErrorIs(t, p.pollBot(t.Context(), b, keys, s), errNotReady)
 	require.EqualValues(t, 9, s.offset)
-	q.Status.TelegramMessage = msg
+	q.Status.Prompt = msg
 	require.NoError(t, c.Status().Update(t.Context(), &q))
 	require.NoError(t, p.pollBot(t.Context(), b, keys, s))
 	require.Equal(t, 1, calls)
 	require.EqualValues(t, 10, s.offset)
+}
+
+func TestDispatchRechecksProviderAndCredentials(t *testing.T) {
+	p, b, key := fixture(t)
+	c := p.cache.(client.Client)
+	cb := callback{Data: "uid:once"}
+	cb.From.ID, cb.Message.Chat.ID, cb.Message.ID = 44, -1, 5
+	p.handle = func(context.Context, *jit.JITAccessRequest, approval.Decision) (bool, error) {
+		t.Fatal("accepted a callback from a stale provider")
+		return false, nil
+	}
+	var q jit.JITAccessRequest
+	require.NoError(t, c.Get(t.Context(), key, &q))
+	q.Status.Prompt.Provider = "other"
+	require.NoError(t, c.Status().Update(t.Context(), &q))
+	require.Empty(t, pendingPrompt(&q))
+	ok, err := p.dispatch(t.Context(), key, b, cb)
+	require.False(t, ok)
+	require.ErrorIs(t, err, errNotReady, "a replacement prompt may still be in flight")
+
+	q.Status.Prompt.Provider = "telegram"
+	require.NoError(t, c.Status().Update(t.Context(), &q))
+	var secret corev1.Secret
+	require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: key.Namespace, Name: "bot"}, &secret))
+	secret.Data["custom"] = []byte("123:rotated-token")
+	require.NoError(t, c.Update(t.Context(), &secret))
+	ok, err = p.dispatch(t.Context(), key, b, cb)
+	require.NoError(t, err)
+	require.False(t, ok)
+
+	var gateway jit.JITApprovalGateway
+	require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: key.Namespace, Name: "telegram"}, &gateway))
+	gateway.Spec.Telegram = nil
+	require.NoError(t, c.Update(t.Context(), &gateway))
+	ok, err = p.dispatch(t.Context(), key, b, cb)
+	require.NoError(t, err)
+	require.False(t, ok)
 }
 
 func TestPollingCredentialsRefreshAndRotation(t *testing.T) {
@@ -147,7 +188,7 @@ func TestIndependentBotsPollConcurrently(t *testing.T) {
 	require.NoError(t, c.Get(t.Context(), key, &q))
 	q.Name, q.UID, q.ResourceVersion = "other", "other", ""
 	q.Spec.Approval.ApprovalGatewayRef.Name = "other"
-	q.Status.TelegramMessage.BotID = 456
+	q.Status.Prompt.AccountID = "456"
 	require.NoError(t, c.Create(t.Context(), &q))
 	var g jit.JITApprovalGateway
 	require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: key.Namespace, Name: "telegram"}, &g))

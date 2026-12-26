@@ -13,10 +13,14 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	metrics "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	jit "github.com/Amir-Ahmad/kube-jit/api/v1alpha1"
+	"github.com/Amir-Ahmad/kube-jit/internal/approval"
 	"github.com/Amir-Ahmad/kube-jit/internal/controller"
+	"github.com/Amir-Ahmad/kube-jit/internal/telegram"
 )
 
 func main() {
@@ -59,13 +63,27 @@ func run(ctx context.Context, namespace string, retention time.Duration) error {
 	if err != nil {
 		return err
 	}
-	if err := (&controller.JITAccessRequestReconciler{
+	reconciler := &controller.JITAccessRequestReconciler{
 		Client:    mgr.GetClient(),
 		APIReader: mgr.GetAPIReader(),
-		Scheme:    mgr.GetScheme(),
 		Retention: retention,
-	}).SetupWithManager(mgr); err != nil {
+		Resolve:   resolveProvider,
+	}
+	rotated := make(chan event.GenericEvent, 64)
+	if err := telegram.SetupWithManager(mgr, reconciler.Decide, rotated); err != nil {
+		return err
+	}
+	if err := reconciler.SetupWithManager(mgr, rotated); err != nil {
 		return err
 	}
 	return mgr.Start(ctx)
+}
+
+func resolveProvider(ctx context.Context, reader client.Reader, gateway *jit.JITApprovalGateway) (approval.Provider, error) {
+	switch {
+	case gateway.Spec.Telegram != nil:
+		return telegram.NewBot(ctx, reader, gateway)
+	default:
+		return nil, errors.New("unsupported approval gateway provider")
+	}
 }

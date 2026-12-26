@@ -42,20 +42,25 @@ func (s *RequestSpec) MatchesCaller(review authenticationv1.TokenReviewStatus) b
 		review.User.Username == "system:serviceaccount:"+s.Caller.Namespace+":"+s.Caller.Name
 }
 
-// TelegramMessage binds callbacks to the prompt sent for this request.
-type TelegramMessage struct {
-	BotID     int64 `json:"botID"`
-	ChatID    int64 `json:"chatID"`
-	MessageID int64 `json:"messageID"`
+// PromptReceipt binds callbacks to one delivered prompt. IDs are opaque to the
+// controller and must not contain credentials.
+type PromptReceipt struct {
+	// +kubebuilder:validation:MinLength=1
+	Provider      string `json:"provider"`
+	AccountID     string `json:"accountID,omitempty"`
+	DestinationID string `json:"destinationID,omitempty"`
+	// +kubebuilder:validation:MinLength=1
+	MessageID string `json:"messageID"`
 }
 
 // +kubebuilder:validation:XValidation:rule="has(self.validUntil) == (has(self.decision) && self.decision == 'ApprovedTimed')",message="Only timed approvals require validUntil"
 type RequestStatus struct {
-	TelegramMessage *TelegramMessage `json:"telegramMessage,omitempty"`
+	Prompt *PromptReceipt `json:"prompt,omitempty"`
 	// An empty decision is pending. Only ApprovedTimed grants access beyond this request.
 	// +kubebuilder:validation:Enum=ApprovedOnce;ApprovedTimed;Denied;Expired
-	Decision   string       `json:"decision,omitempty"`
-	ApproverID int64        `json:"approverID,omitempty"`
+	Decision string `json:"decision,omitempty"`
+	// ApproverID is a provider-qualified identity, for example telegram:44.
+	ApproverID string       `json:"approverID,omitempty"`
 	DecidedAt  *metav1.Time `json:"decidedAt,omitempty"`
 	// ValidUntil is the exclusive end of a timed grant.
 	ValidUntil *metav1.Time `json:"validUntil,omitempty"`

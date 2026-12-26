@@ -2,70 +2,83 @@ package controller
 
 import (
 	"context"
-	"io"
-	"net/http"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	jit "github.com/Amir-Ahmad/kube-jit/api/v1alpha1"
+	"github.com/Amir-Ahmad/kube-jit/internal/approval"
 )
 
-type roundTrip func(*http.Request) (*http.Response, error)
+type fakeProvider struct {
+	onSend   func()
+	sends    int
+	disabled *jit.PromptReceipt
+}
 
-func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+func (*fakeProvider) Matches(p *jit.PromptReceipt) bool {
+	return p != nil && p.Provider == "test" && p.DestinationID == "channel-A"
+}
 
-func withGateway(t *testing.T) *JITAccessRequestReconciler {
+func (p *fakeProvider) Send(context.Context, *jit.JITAccessRequest) (*jit.PromptReceipt, error) {
+	p.sends++
+	if p.onSend != nil {
+		p.onSend()
+	}
+	return &jit.PromptReceipt{Provider: "test", DestinationID: "channel-A", MessageID: "msg-5"}, nil
+}
+
+func (p *fakeProvider) Disable(_ context.Context, receipt *jit.PromptReceipt) error {
+	p.disabled = receipt
+	return nil
+}
+
+func withGateway(t *testing.T) (*JITAccessRequestReconciler, *fakeProvider) {
 	t.Helper()
 	r := fixture(t)
-	require.NoError(t, corev1.AddToScheme(r.Scheme))
-	g := &jit.JITApprovalGateway{ObjectMeta: metav1.ObjectMeta{Name: "telegram", Namespace: req.Namespace}}
-	g.Spec.Telegram.ChatID = -1
-	g.Spec.Telegram.BotTokenSecretRef = corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "bot"}, Key: "token"}
+	g := &jit.JITApprovalGateway{ObjectMeta: metav1.ObjectMeta{Name: "team", Namespace: req.Namespace}}
 	require.NoError(t, r.Create(t.Context(), g))
-	require.NoError(t, r.Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "bot", Namespace: req.Namespace}, Data: map[string][]byte{"token": []byte("123:test")}}))
-	return r
+	p := &fakeProvider{}
+	r.Resolve = func(_ context.Context, _ client.Reader, gateway *jit.JITApprovalGateway) (approval.Provider, error) {
+		require.Equal(t, client.ObjectKeyFromObject(g), client.ObjectKeyFromObject(gateway))
+		return p, nil
+	}
+	return r, p
 }
 
 func TestReceiptConflictDoesNotResend(t *testing.T) {
-	r := withGateway(t)
-	old := http.DefaultTransport
-	defer func() { http.DefaultTransport = old }()
-	sends := 0
-	http.DefaultTransport = roundTrip(func(h *http.Request) (*http.Response, error) {
-		require.True(t, strings.HasSuffix(h.URL.Path, "/sendMessage"))
-		sends++
+	r, p := withGateway(t)
+	p.onSend = func() {
 		// An unrelated metadata change races delivery.
-		if sends == 1 {
-			q := request(t, r)
-			q.Labels = map[string]string{"changed": "true"}
-			require.NoError(t, r.Update(t.Context(), q))
-		}
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":{"message_id":5,"chat":{"id":-1}}}`))}, nil
-	})
+		q := request(t, r)
+		q.Labels = map[string]string{"changed": "true"}
+		require.NoError(t, r.Update(t.Context(), q))
+	}
 	for range 2 {
 		_, err := r.Reconcile(t.Context(), req)
 		require.NoError(t, err)
 	}
-	require.Equal(t, 1, sends)
-	require.Equal(t, int64(5), request(t, r).Status.TelegramMessage.MessageID)
+	require.Equal(t, 1, p.sends)
+	require.Nil(t, p.disabled)
+	require.Equal(t, "msg-5", request(t, r).Status.Prompt.MessageID)
 }
 
-func TestDeliveredPromptRequeuesAtDeadline(t *testing.T) {
-	r := withGateway(t)
+func TestProviderChangeReplacesPromptOnce(t *testing.T) {
+	r, p := withGateway(t)
 	q := request(t, r)
-	q.Status.TelegramMessage = &jit.TelegramMessage{BotID: 123, ChatID: -1, MessageID: 5}
+	q.Status.Prompt = &jit.PromptReceipt{Provider: "other", DestinationID: "channel-A", MessageID: "msg-5"}
 	require.NoError(t, r.Status().Update(t.Context(), q))
-	res, err := r.Reconcile(t.Context(), req)
-	require.NoError(t, err)
-	require.Equal(t, time.Minute, res.RequeueAfter)
+	for range 2 {
+		res, err := r.Reconcile(t.Context(), req)
+		require.NoError(t, err)
+		require.Equal(t, time.Minute, res.RequeueAfter)
+	}
+	require.Equal(t, 1, p.sends)
+	require.Equal(t, "test", request(t, r).Status.Prompt.Provider)
 }
 
 func TestRejectEmptyCallerUID(t *testing.T) {
@@ -91,7 +104,7 @@ func TestRetention(t *testing.T) {
 		t.Run(tc.decision, func(t *testing.T) {
 			r := fixture(t)
 			start := r.now()
-			require.NoError(t, r.finish(t.Context(), request(t, r), tc.decision, 0, tc.minutes))
+			require.NoError(t, r.finish(t.Context(), request(t, r), tc.decision, "", tc.minutes))
 			r.Retention = 20 * time.Second
 			res, err := r.Reconcile(t.Context(), req)
 			require.NoError(t, err)
@@ -111,26 +124,16 @@ func TestRetention(t *testing.T) {
 }
 
 func TestReceiptRacePreservesWinningPrompt(t *testing.T) {
-	r := withGateway(t)
-	old := http.DefaultTransport
-	defer func() { http.DefaultTransport = old }()
-	var disabled bool
-	http.DefaultTransport = roundTrip(func(h *http.Request) (*http.Response, error) {
-		if strings.HasSuffix(h.URL.Path, "/editMessageReplyMarkup") {
-			disabled = true
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":true}`))}, nil
-		}
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":{"message_id":5,"chat":{"id":-1}}}`))}, nil
-	})
-	winner := &jit.TelegramMessage{BotID: 123, ChatID: -1, MessageID: 6}
-	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, name string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+	r, p := withGateway(t)
+	winner := &jit.PromptReceipt{Provider: "test", DestinationID: "channel-A", MessageID: "msg-6"}
+	p.onSend = func() {
 		q := request(t, r)
-		q.Status.TelegramMessage = winner
-		require.NoError(t, c.Status().Update(ctx, q))
-		return c.Status().Update(ctx, obj, opts...)
-	}})
+		q.Status.Prompt = winner
+		require.NoError(t, r.Status().Update(t.Context(), q))
+	}
 	_, err := r.Reconcile(t.Context(), req)
 	require.NoError(t, err)
-	require.Equal(t, winner, request(t, r).Status.TelegramMessage)
-	require.True(t, disabled)
+	require.Equal(t, winner, request(t, r).Status.Prompt)
+	require.NotNil(t, p.disabled)
+	require.Equal(t, "msg-5", p.disabled.MessageID)
 }

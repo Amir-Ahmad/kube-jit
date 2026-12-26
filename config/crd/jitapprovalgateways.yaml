@@ -36,6 +36,10 @@ spec:
           metadata:
             type: object
           spec:
+            description: GatewaySpec selects exactly one provider by its configuration
+              key.
+            maxProperties: 1
+            minProperties: 1
             properties:
               telegram:
                 properties:
@@ -83,8 +87,6 @@ spec:
                 - botTokenSecretRef
                 - chatID
                 type: object
-            required:
-            - telegram
             type: object
         required:
         - spec

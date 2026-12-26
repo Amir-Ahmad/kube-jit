@@ -15,8 +15,11 @@ type Telegram struct {
 	ApproverIDs []int64 `json:"approverIDs"`
 }
 
+// GatewaySpec selects exactly one provider by its configuration key.
+// +kubebuilder:validation:MinProperties=1
+// +kubebuilder:validation:MaxProperties=1
 type GatewaySpec struct {
-	Telegram Telegram `json:"telegram"`
+	Telegram *Telegram `json:"telegram,omitempty"`
 }
 
 // +kubebuilder:object:root=true

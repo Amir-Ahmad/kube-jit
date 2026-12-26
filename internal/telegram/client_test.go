@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	jit "github.com/Amir-Ahmad/kube-jit/api/v1alpha1"
 )
 
@@ -49,9 +51,31 @@ func TestSend(t *testing.T) {
 	q.Spec.Path = "/api/v1/namespaces/work/pods/demo"
 	q.Spec.Approval.AllowedMinutes = []int32{15}
 	msg, err := b.Send(t.Context(), q)
-	if err != nil || !b.Matches(msg) || msg.MessageID != 5 {
+	if err != nil || !b.Matches(msg) || *msg != (jit.PromptReceipt{Provider: "telegram", AccountID: "123", DestinationID: "-1", MessageID: "5"}) {
 		t.Fatalf("message=%+v err=%v", msg, err)
 	}
+}
+
+func TestDisableOnlyOwnPrompt(t *testing.T) {
+	b, err := newBot(jit.Telegram{ChatID: -1}, token)
+	require.NoError(t, err)
+	calls := 0
+	b.http.Transport = transport(func(req *http.Request) (*http.Response, error) {
+		calls++
+		require.Equal(t, "/bot"+token+"/editMessageReplyMarkup", req.URL.Path)
+		data, err := io.ReadAll(req.Body)
+		require.NoError(t, err)
+		require.JSONEq(t, `{"chat_id":-1,"message_id":5,"reply_markup":{"inline_keyboard":[]}}`, string(data))
+		return reply(`true`)
+	})
+	msg := b.receipt(5)
+	msg.Provider = "other"
+	require.False(t, b.Matches(&msg))
+	require.Error(t, b.Disable(t.Context(), &msg))
+	require.Zero(t, calls)
+	msg.Provider = "telegram"
+	require.NoError(t, b.Disable(t.Context(), &msg))
+	require.Equal(t, 1, calls)
 }
 
 func TestTransportErrorRedactsToken(t *testing.T) {
