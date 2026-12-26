@@ -13,9 +13,29 @@ import (
 	"github.com/Amir-Ahmad/kube-jit/internal/telegram"
 )
 
-func TestInvalidStartup(t *testing.T) {
-	require.ErrorContains(t, run(t.Context(), "proxy", -time.Second), "non-negative")
-	require.ErrorContains(t, run(t.Context(), "", 0), "namespace")
+func TestLoadConfig(t *testing.T) {
+	t.Setenv("PROXY_NAMESPACE", "proxy")
+	t.Setenv("REQUEST_RETENTION", "")
+	c, err := loadConfig()
+	require.NoError(t, err)
+	require.Equal(t, config{Namespace: "proxy"}, c)
+
+	t.Setenv("REQUEST_RETENTION", "1h")
+	c, err = loadConfig()
+	require.NoError(t, err)
+	require.Equal(t, time.Hour, c.Retention)
+
+	t.Setenv("REQUEST_RETENTION", "-1s")
+	_, err = loadConfig()
+	require.ErrorContains(t, err, "non-negative")
+	t.Setenv("REQUEST_RETENTION", "invalid")
+	_, err = loadConfig()
+	require.ErrorContains(t, err, "invalid duration")
+
+	t.Setenv("REQUEST_RETENTION", "0")
+	t.Setenv("PROXY_NAMESPACE", "")
+	_, err = loadConfig()
+	require.ErrorContains(t, err, "PROXY_NAMESPACE")
 }
 
 func TestResolveProvider(t *testing.T) {

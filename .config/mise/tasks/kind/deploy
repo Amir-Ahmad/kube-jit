@@ -27,6 +27,6 @@ else
   build_image kube-jit ./cmd/kube-jit
 fi
 k set image --local -f config/deployment.yaml "kube-jit=$image" -o yaml |
-  k patch --local -f - --type=json -p='[{"op":"add","path":"/spec/template/spec/containers/0/args","value":["--request-retention=1h"]}]' -o yaml |
+  k set env --local -f - REQUEST_RETENTION=1h -o yaml |
   k apply -f -
 k -n kube-jit rollout status deployment/kube-jit --timeout=120s

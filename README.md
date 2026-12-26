@@ -11,6 +11,11 @@ CGO_ENABLED=0 GOOS=linux go build -o bin/kube-jit ./cmd/kube-jit
 docker build -t kube-jit:dev .
 ```
 
+## Controller configuration
+
+- `PROXY_NAMESPACE` (required): trusted proxy namespace for the controller and leader election. The sample Deployment sets it to the pod's namespace.
+- `REQUEST_RETENTION` (optional): how long to keep completed requests after the decision or grant ends. Use a non-negative Go duration such as `1h`. Unset or `0` disables cleanup.
+
 ## Testing
 
 ```sh

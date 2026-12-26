@@ -3,6 +3,7 @@ module github.com/Amir-Ahmad/kube-jit
 go 1.27.4
 
 require (
+	github.com/caarlos0/env/v11 v11.4.2
 	github.com/go-logr/logr v1.4.4
 	github.com/stretchr/testify v1.12.1
 	k8s.io/api v0.38.0
