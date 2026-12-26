@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+#MISE description="Delete the local kube-jit cluster"
+set -euo pipefail
+source .config/mise/kind.sh
+
+kind delete cluster --name "$cluster"
+rm -f "$KUBECONFIG"

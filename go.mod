@@ -4,8 +4,10 @@ go 1.27.4
 
 require (
 	github.com/go-logr/logr v1.4.4
+	github.com/stretchr/testify v1.12.1
 	k8s.io/api v0.38.0
 	k8s.io/apimachinery v0.38.0
+	k8s.io/client-go v0.38.0
 	sigs.k8s.io/controller-runtime v0.25.1-0.20261218201948-2d47743cb31c
 )
 
@@ -48,7 +50,6 @@ require (
 	gopkg.in/evanphx/json-patch.v4 v4.13.0 // indirect
 	gopkg.in/inf.v0 v0.9.1 // indirect
 	k8s.io/apiextensions-api v0.38.0 // indirect
-	k8s.io/client-go v0.38.0 // indirect
 	k8s.io/klog/v2 v2.140.0 // indirect
 	k8s.io/kube-openapi v0.0.0-20261014044854-ca3452a79603 // indirect
 	k8s.io/utils v0.0.0-20260626114624-be93311217bd // indirect

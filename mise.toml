@@ -1,5 +1,7 @@
 [tools]
 go = "1.27.4"
+kind = "0.33.0"
+kubectl = "1.37.4"
 "go:sigs.k8s.io/controller-tools/cmd/controller-gen" = "0.22.0"
 
 [tasks.generate]
@@ -24,3 +26,9 @@ run = "go vet ./..."
 [tasks.test]
 description = "Run Go tests"
 run = "go test ./..."
+
+[tasks.e2e]
+description = "Run Go end-to-end tests against kind"
+depends = ["kind:deploy"]
+env.RUN_E2E = "1"
+run = "go test -count=1 -v ./e2e/..."

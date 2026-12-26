@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+#MISE description="Create or reuse the local kube-jit cluster and install CRDs and RBAC"
+set -euo pipefail
+source .config/mise/kind.sh
+
+mkdir -p .kind
+if kind get clusters | grep -Fxq "$cluster"; then
+  kind export kubeconfig --name "$cluster"
+else
+  kind create cluster --name "$cluster" --wait 120s
+fi
+k create namespace kube-jit --dry-run=client -o yaml | k apply -f -
+k apply -f config/crd
+k wait --for=condition=Established --timeout=60s -f config/crd
+k apply -k config/rbac

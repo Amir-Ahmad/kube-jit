@@ -1,0 +1,25 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kube-jit
+  namespace: kube-jit
+spec:
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: kube-jit
+  template:
+    metadata:
+      labels:
+        app: kube-jit
+    spec:
+      serviceAccountName: kube-jit
+      containers:
+        - name: kube-jit
+          image: kube-jit:dev
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
