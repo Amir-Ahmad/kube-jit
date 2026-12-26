@@ -1,0 +1,25 @@
+[tools]
+go = "1.27.4"
+"go:sigs.k8s.io/controller-tools/cmd/controller-gen" = "0.22.0"
+
+[tasks.generate]
+description = "Generate DeepCopy methods and CRD manifests"
+run = '''
+set -eu
+controller-gen object crd paths=./api/... output:crd:dir=config/crd
+for file in config/crd/*_*.yaml; do
+  mv "$file" "config/crd/${file#*_}"
+done
+'''
+
+[tasks.fmt]
+description = "Format Go sources"
+run = "go fmt ./..."
+
+[tasks.lint]
+description = "Run Go static checks"
+run = "go vet ./..."
+
+[tasks.test]
+description = "Run Go tests"
+run = "go test ./..."

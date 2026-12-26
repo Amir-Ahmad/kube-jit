@@ -1,0 +1,93 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+  name: jitapprovalgateways.kube-kit.amir-ahmad.github.io
+spec:
+  group: kube-kit.amir-ahmad.github.io
+  names:
+    kind: JITApprovalGateway
+    listKind: JITApprovalGatewayList
+    plural: jitapprovalgateways
+    singular: jitapprovalgateway
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            properties:
+              telegram:
+                properties:
+                  approverIDs:
+                    items:
+                      format: int64
+                      type: integer
+                    minItems: 1
+                    type: array
+                  botTokenSecretRef:
+                    description: BotTokenSecretRef selects the bot token from a Secret
+                      in the gateway namespace.
+                    properties:
+                      key:
+                        description: key is the key of the secret to select from.  Must
+                          be a valid secret key.
+                        type: string
+                      name:
+                        default: ""
+                        description: |-
+                          name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                      optional:
+                        description: optional specifies whether the Secret or its
+                          key must be defined
+                        type: boolean
+                    required:
+                    - key
+                    type: object
+                    x-kubernetes-map-type: atomic
+                    x-kubernetes-validations:
+                    - message: Secret name and key are required
+                      rule: has(self.name) && self.name != '' && self.key != ''
+                    - message: The bot token cannot be optional
+                      rule: '!has(self.optional) || !self.optional'
+                  chatID:
+                    format: int64
+                    type: integer
+                required:
+                - approverIDs
+                - botTokenSecretRef
+                - chatID
+                type: object
+            required:
+            - telegram
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
