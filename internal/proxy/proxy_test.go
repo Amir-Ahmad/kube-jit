@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -185,15 +186,35 @@ func TestManualRecheck(t *testing.T) {
 	}
 }
 
+func TestManualApprovalDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := setup(t, "Manual")
+		deadline := time.Now().Add(2 * time.Minute)
+		f.decide = func(q *jit.JITAccessRequest) {
+			require.True(t, q.Spec.ExpiresAt.Time.Equal(deadline))
+			// Leave the request pending so the proxy's own timer must fire.
+		}
+		f.call("PATCH", patchURI, http.StatusServiceUnavailable)
+		require.True(t, time.Now().Equal(deadline), "proxy returned at %v, want %v", time.Now(), deadline)
+	})
+}
+
 func TestManualTimed(t *testing.T) {
-	f := setup(t, "Manual")
-	f.decide = func(q *jit.JITAccessRequest) {
-		until := metav1.NewTime(time.Now().Add(time.Minute))
-		q.Status = jit.RequestStatus{Decision: "ApprovedTimed", ValidUntil: &until}
-	}
-	f.call("PATCH", patchURI, 202)
-	f.decide = func(q *jit.JITAccessRequest) { q.Status.Decision = "Denied" }
-	f.call("GET", "/api/v1/pods", 202)
-	f.token.User.UID = "replaced"
-	f.call("GET", "/api/v1/pods", 403)
+	synctest.Test(t, func(t *testing.T) {
+		f := setup(t, "Manual")
+		f.decide = func(q *jit.JITAccessRequest) {
+			until := metav1.NewTime(time.Now().Add(time.Minute))
+			q.Status = jit.RequestStatus{Decision: "ApprovedTimed", ValidUntil: &until}
+		}
+		f.call("PATCH", patchURI, 202)
+		f.decide = func(q *jit.JITAccessRequest) { q.Status.Decision = "Denied" }
+		f.call("GET", "/api/v1/pods", 202)
+		f.token.User.UID = "replaced"
+		f.call("GET", "/api/v1/pods", 403)
+		f.token.User.UID = "caller-id"
+		time.Sleep(time.Minute - time.Nanosecond)
+		f.call("GET", "/api/v1/pods", 202)
+		time.Sleep(time.Nanosecond)
+		f.call("GET", "/api/v1/pods", 403)
+	})
 }

@@ -101,9 +101,8 @@ type approvalFlow struct {
 	q       *jit.JITAccessRequest
 }
 
-func startFlow(t *testing.T, b mockBot) *approvalFlow {
+func newGateway(t *testing.T, c client.Client, b mockBot) (*corev1.Secret, *jit.JITApprovalGateway) {
 	t.Helper()
-	c := kindClient(t)
 	meta := metav1.ObjectMeta{Namespace: "kube-jit", GenerateName: "e2e-"}
 	secret := &corev1.Secret{ObjectMeta: meta, Data: map[string][]byte{"token": []byte(b.token)}}
 	createForTest(t, c, secret)
@@ -111,6 +110,13 @@ func startFlow(t *testing.T, b mockBot) *approvalFlow {
 		BotTokenSecretRef: corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: secret.Name}, Key: "token"}, ChatID: -1, ApproverIDs: []int64{44},
 	}}}
 	createForTest(t, c, g)
+	return secret, g
+}
+
+func startFlow(t *testing.T, b mockBot) *approvalFlow {
+	t.Helper()
+	c := kindClient(t)
+	secret, g := newGateway(t, c, b)
 	q := newRequest(time.Now().Add(3 * time.Minute))
 	q.Spec.Approval.ApprovalGatewayRef.Name = g.Name
 	q.Spec.Approval.AllowedMinutes = []int32{15}
