@@ -32,7 +32,11 @@ spec:
         - name: tls
           secret:
             secretName: kube-jit-tls
-            optional: true
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
       containers:
         - name: kube-jit
           image: kube-jit:dev

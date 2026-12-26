@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -125,13 +126,9 @@ func run(ctx context.Context) error {
 
 func setupProxy(mgr manager.Manager, namespace string) error {
 	const cert, key = "/var/run/kube-jit/tls/tls.crt", "/var/run/kube-jit/tls/tls.key"
-	if _, err := os.Stat(cert); errors.Is(err, os.ErrNotExist) {
-		slog.Warn("proxy disabled: no serving certificate mounted", "path", cert)
-		return nil
-	}
 	watcher, err := certwatcher.New(cert, key)
 	if err != nil {
-		return err
+		return fmt.Errorf("load proxy TLS certificate and key: %w", err)
 	}
 	if err := mgr.Add(watcher); err != nil {
 		return err
