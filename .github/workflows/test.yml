@@ -1,4 +1,4 @@
-name: Tests
+name: CI and release
 on: [push, pull_request]
 permissions:
   contents: read
@@ -8,8 +8,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - uses: jdx/mise-action@v3
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@v5
+      - run: mise run lint
+      - run: mise run bundle
+        env:
+          IMAGE: kube-jit:ci
       - name: Unit tests with race detector
         run: mise run test
       - name: End-to-end tests on kind
@@ -17,3 +23,53 @@ jobs:
       - name: Controller logs on failure
         if: failure()
         run: kubectl --kubeconfig .kind/kubeconfig -n kube-jit logs deployment/kube-jit --tail=100
+
+  release:
+    needs: test
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: go kubectl
+      - name: Set image name
+        run: |
+          if [[ ! $GITHUB_REF_NAME =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]]; then
+            echo '::error::The Git tag must be a valid Docker tag.'
+            exit 1
+          fi
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+      - run: mise run build
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish controller image
+        id: image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ env.IMAGE }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+      - name: Bundle manifests with the published image digest
+        run: mise run bundle
+        env:
+          IMAGE: ${{ env.IMAGE }}@${{ steps.image.outputs.digest }}
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          flags=()
+          if [[ $GITHUB_REF_NAME == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" bin/install.yaml --verify-tag --generate-notes "${flags[@]}"

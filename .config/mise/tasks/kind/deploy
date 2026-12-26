@@ -10,7 +10,7 @@ arch=$(k get node "$cluster-control-plane" -o jsonpath='{.status.nodeInfo.archit
 build_image() {
   local name=$1 dir=".kind/images/$1" image_id
   shift
-  CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$dir/bin/kube-jit" "$@"
+  CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$dir/bin/$arch/kube-jit" "$@"
   image_id=$(docker build --load --platform "linux/$arch" -q -f Dockerfile "$dir")
   image="$name:${image_id#sha256:}"
   docker tag "$image_id" "$image"

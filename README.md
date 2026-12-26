@@ -4,11 +4,22 @@ kube-jit is a JIT proxy and controller for providing restricted access to Kubern
 
 See [design.md](design.md).
 
+## Install
+
+Apply the latest stable release, including the `kube-jit` namespace, CRDs, RBAC and controller Deployment:
+
+```sh
+kubectl apply -f https://github.com/Amir-Ahmad/kube-jit/releases/latest/download/install.yaml
+```
+
+## Local build
+
 Build the controller on the host, then package it for the [sample Deployment](config/deployment.yaml):
 
 ```sh
-CGO_ENABLED=0 GOOS=linux go build -o bin/kube-jit ./cmd/kube-jit
+ARCHES=$(go env GOARCH) mise run build
 docker build -t kube-jit:dev .
+IMAGE=kube-jit:dev mise run bundle  # writes bin/install.yaml
 ```
 
 ## Controller configuration

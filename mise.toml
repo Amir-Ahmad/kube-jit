@@ -15,6 +15,30 @@ for file in config/crd/*_*.yaml; do
 done
 '''
 
+[tasks.build]
+description = "Build Linux controller binaries for the Docker image"
+run = '''
+set -eu
+for arch in ${ARCHES:-amd64 arm64}; do
+  CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "bin/$arch/kube-jit" ./cmd/kube-jit
+done
+'''
+
+[tasks.bundle]
+description = "Render the install manifest for IMAGE to bin/install.yaml"
+run = '''
+set -eu
+mkdir -p bin
+{
+  kubectl create namespace kube-jit --dry-run=client -o yaml
+  cat config/crd/*.yaml
+  echo '---'
+  kubectl kustomize config/rbac
+  echo '---'
+  kubectl set image --local -f config/deployment.yaml "kube-jit=${IMAGE:?set IMAGE to the controller image}" -o yaml
+} > bin/install.yaml
+'''
+
 [tasks.fmt]
 description = "Format Go sources"
 run = "go fmt ./..."
