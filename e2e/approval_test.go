@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -194,24 +195,29 @@ func TestGatewayAndSecretRotation(t *testing.T) {
 	require.Equal(t, "ApprovedOnce", f.q.Status.Decision)
 }
 
-func TestDeliveryRecoveryAndRestart(t *testing.T) {
+func TestDeliveryRecoveryAndLeaderFailover(t *testing.T) {
 	b := newMockBot(t)
 	_, err := b.post(t.Context(), "fail-next", nil)
 	require.NoError(t, err)
 	f := startFlow(t, b)
 	f.waitPrompt(t, time.Minute)
 	require.Equal(t, 1, b.state(t).Failures)
-	var pods corev1.PodList
-	require.NoError(t, f.List(t.Context(), &pods, client.InNamespace("kube-jit"), client.MatchingLabels{"app": "kube-jit"}))
-	require.Len(t, pods.Items, 1)
-	pod := &pods.Items[0]
-	require.NoError(t, f.Delete(t.Context(), pod, client.Preconditions{UID: &pod.UID}))
-	require.Eventually(t, func() bool {
-		var replacements corev1.PodList
-		if f.List(t.Context(), &replacements, client.InNamespace("kube-jit"), client.MatchingLabels{"app": "kube-jit"}) != nil {
-			return false
-		}
-		return len(replacements.Items) == 1 && replacements.Items[0].UID != pod.UID && replacements.Items[0].Status.Phase == corev1.PodRunning
+
+	key := client.ObjectKey{Namespace: "kube-jit", Name: "kube-jit"}
+	var lease coordinationv1.Lease
+	require.NoError(t, f.Get(t.Context(), key, &lease))
+	require.NotNil(t, lease.Spec.HolderIdentity)
+	// controller-runtime identifies the lease holder as <hostname>_<uuid>.
+	leader, _, _ := strings.Cut(*lease.Spec.HolderIdentity, "_")
+	var pod corev1.Pod
+	require.NoError(t, f.Get(t.Context(), client.ObjectKey{Namespace: key.Namespace, Name: leader}, &pod))
+	require.NoError(t, f.Delete(t.Context(), &pod, client.Preconditions{UID: &pod.UID}))
+	require.EventuallyWithT(t, func(check *assert.CollectT) {
+		var next coordinationv1.Lease
+		require.NoError(check, f.Get(t.Context(), key, &next))
+		require.NotNil(check, next.Spec.HolderIdentity)
+		assert.NotEmpty(check, *next.Spec.HolderIdentity)
+		assert.NotEqual(check, *lease.Spec.HolderIdentity, *next.Spec.HolderIdentity)
 	}, time.Minute, 500*time.Millisecond)
 	b.click(t, f.q, click{ID: "after-restart", Data: "once", User: 44})
 	f.refresh(t)

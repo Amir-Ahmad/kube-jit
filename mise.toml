@@ -35,7 +35,14 @@ mkdir -p bin
   echo '---'
   kubectl kustomize config/rbac
   echo '---'
-  kubectl set image --local -f config/deployment.yaml "kube-jit=${IMAGE:?set IMAGE to the controller image}" -o yaml
+  # Unlike set image, patch also prints the Deployment when the image is unchanged.
+  kubectl patch --local -f config/deployment.yaml -o yaml -p "
+spec:
+  template:
+    spec:
+      containers:
+        - name: kube-jit
+          image: '${IMAGE:?set IMAGE to the controller image}'"
 } > bin/install.yaml
 '''
 
