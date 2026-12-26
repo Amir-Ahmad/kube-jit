@@ -1,3 +1,5 @@
-## k8s-jit-proxy
+## kube-jit
 
-k8s-jit-proxy is a JIT proxy and controller for providing restricted access to Kubernetes API-server.
+kube-jit is a JIT proxy and controller for providing restricted access to Kubernetes API server.
+
+See [design.md](design.md) .
