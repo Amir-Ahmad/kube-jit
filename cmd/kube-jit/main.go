@@ -1,0 +1,65 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"log/slog"
+	"os"
+
+	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	metrics "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+
+	jit "github.com/Amir-Ahmad/kube-jit/api/v1alpha1"
+	"github.com/Amir-Ahmad/kube-jit/internal/controller"
+)
+
+func main() {
+	ns := flag.String("namespace", os.Getenv("POD_NAMESPACE"), "trusted proxy namespace (defaults to POD_NAMESPACE)")
+	flag.Parse()
+	ctrl.SetLogger(logr.FromSlogHandler(slog.Default().Handler()))
+	if err := run(ctrl.SetupSignalHandler(), *ns); err != nil {
+		slog.Error("kube-jit stopped", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, namespace string) error {
+	if namespace == "" {
+		return errors.New("set --namespace or POD_NAMESPACE")
+	}
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		return err
+	}
+	if err := jit.AddToScheme(scheme); err != nil {
+		return err
+	}
+	cfg, err := ctrl.GetConfig()
+	if err != nil {
+		return err
+	}
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+		Scheme:                  scheme,
+		Cache:                   cache.Options{DefaultNamespaces: map[string]cache.Config{namespace: {}}},
+		Metrics:                 metrics.Options{BindAddress: "0"},
+		LeaderElection:          true,
+		LeaderElectionNamespace: namespace,
+		LeaderElectionID:        "kube-jit",
+	})
+	if err != nil {
+		return err
+	}
+	if err := (&controller.JITAccessRequestReconciler{
+		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
+		Scheme:    mgr.GetScheme(),
+	}).SetupWithManager(mgr); err != nil {
+		return err
+	}
+	return mgr.Start(ctx)
+}

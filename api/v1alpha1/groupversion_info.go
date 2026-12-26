@@ -1,5 +1,5 @@
 // +kubebuilder:object:generate=true
-// +groupName=kube-kit.amir-ahmad.github.io
+// +groupName=kube-jit.amir-ahmad.github.io
 package v1alpha1
 
 import (
@@ -8,7 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-var GroupVersion = schema.GroupVersion{Group: "kube-kit.amir-ahmad.github.io", Version: "v1alpha1"}
+var GroupVersion = schema.GroupVersion{Group: "kube-jit.amir-ahmad.github.io", Version: "v1alpha1"}
 
 func AddToScheme(s *runtime.Scheme) error {
 	s.AddKnownTypes(GroupVersion,

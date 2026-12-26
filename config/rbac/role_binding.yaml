@@ -1,0 +1,26 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kube-jit-controller
+  namespace: kube-jit
+subjects:
+  - kind: ServiceAccount
+    name: kube-jit
+    namespace: kube-jit
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: kube-jit-controller
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kube-jit-controller
+subjects:
+  - kind: ServiceAccount
+    name: kube-jit
+    namespace: kube-jit
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kube-jit-controller

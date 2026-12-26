@@ -3,10 +3,11 @@ go = "1.27.4"
 "go:sigs.k8s.io/controller-tools/cmd/controller-gen" = "0.22.0"
 
 [tasks.generate]
-description = "Generate DeepCopy methods and CRD manifests"
+description = "Generate DeepCopy methods, CRDs and RBAC manifests"
 run = '''
 set -eu
 controller-gen object crd paths=./api/... output:crd:dir=config/crd
+controller-gen rbac:roleName=kube-jit-controller paths=./internal/controller/... output:rbac:dir=config/rbac
 for file in config/crd/*_*.yaml; do
   mv "$file" "config/crd/${file#*_}"
 done

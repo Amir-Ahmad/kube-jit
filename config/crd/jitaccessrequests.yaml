@@ -4,9 +4,9 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.22.0
-  name: jitaccessrequests.kube-kit.amir-ahmad.github.io
+  name: jitaccessrequests.kube-jit.amir-ahmad.github.io
 spec:
-  group: kube-kit.amir-ahmad.github.io
+  group: kube-jit.amir-ahmad.github.io
   names:
     kind: JITAccessRequest
     listKind: JITAccessRequestList
