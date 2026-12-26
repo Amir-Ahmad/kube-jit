@@ -1,0 +1,19 @@
+name: Tests
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v3
+      - name: Unit tests with race detector
+        run: mise run test
+      - name: End-to-end tests on kind
+        run: mise run e2e
+      - name: Controller logs on failure
+        if: failure()
+        run: kubectl --kubeconfig .kind/kubeconfig -n kube-jit logs deployment/kube-jit --tail=100

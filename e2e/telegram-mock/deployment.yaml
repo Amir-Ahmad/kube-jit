@@ -1,0 +1,19 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: telegram-mock
+  namespace: kube-jit
+spec:
+  selector:
+    matchLabels: {app: telegram-mock}
+  template:
+    metadata:
+      labels: {app: telegram-mock}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: telegram-mock
+          image: telegram-mock:dev
+          readinessProbe:
+            tcpSocket: {port: 8080}
+            periodSeconds: 1

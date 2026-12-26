@@ -1,15 +1,31 @@
 #!/usr/bin/env bash
 #MISE description="Build and deploy the current controller to kind"
+#USAGE flag "--mock-telegram" help="Deploy a test-only Telegram API and point the controller at it"
 #MISE depends=["kind:up"]
 set -euo pipefail
 source .config/mise/kind.sh
 
 arch=$(k get node "$cluster-control-plane" -o jsonpath='{.status.nodeInfo.architecture}')
-CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o bin/kube-jit ./cmd/kube-jit
-image_id=$(docker build --load --platform "linux/$arch" -q .)
-image="kube-jit:${image_id#sha256:}"
-docker tag "$image_id" "$image"
-kind load docker-image --name "$cluster" "$image"
+# Keep test binaries out of the production Docker build context.
+build_image() {
+  local name=$1 dir=".kind/images/$1" image_id
+  shift
+  CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$dir/bin/kube-jit" "$@"
+  image_id=$(docker build --load --platform "linux/$arch" -q -f Dockerfile "$dir")
+  image="$name:${image_id#sha256:}"
+  docker tag "$image_id" "$image"
+  kind load docker-image --name "$cluster" "$image"
+}
+
+if [[ ${usage_mock_telegram:-false} == true ]]; then
+  build_image telegram-mock ./e2e/telegram-mock
+  k set image --local -f e2e/telegram-mock/deployment.yaml "telegram-mock=$image" -o yaml | k apply -f -
+  k -n kube-jit expose deployment telegram-mock --port=8080 --dry-run=client -o yaml | k apply -f -
+  k -n kube-jit rollout status deployment/telegram-mock --timeout=120s
+  build_image kube-jit-e2e -ldflags "-X $(go list ./internal/telegram).apiURL=http://telegram-mock:8080" ./cmd/kube-jit
+else
+  build_image kube-jit ./cmd/kube-jit
+fi
 k set image --local -f config/deployment.yaml "kube-jit=$image" -o yaml |
   k patch --local -f - --type=json -p='[{"op":"add","path":"/spec/template/spec/containers/0/args","value":["--request-retention=1h"]}]' -o yaml |
   k apply -f -

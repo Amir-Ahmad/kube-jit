@@ -21,6 +21,9 @@ import (
 
 const providerName = "telegram"
 
+// The kind test image overrides this at link time, never from gateway input.
+var apiURL = "https://api.telegram.org"
+
 // Bot is a Telegram client configured for a single approval gateway.
 type Bot struct {
 	config jit.Telegram
@@ -92,7 +95,7 @@ func (b *Bot) call(ctx context.Context, method string, payload, result any) erro
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.telegram.org/bot"+b.token+"/"+method, bytes.NewReader(data))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL+"/bot"+b.token+"/"+method, bytes.NewReader(data))
 	if err != nil {
 		return errors.New("invalid Telegram request")
 	}

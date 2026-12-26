@@ -211,46 +211,52 @@ func (r *JITAccessRequestReconciler) finish(ctx context.Context, q *jit.JITAcces
 	return r.Status().Update(ctx, q)
 }
 
+const policyIndex, gatewayIndex = "pendingPolicy", "pendingGateway"
+
+func pendingDependency(field string) client.IndexerFunc {
+	return func(obj client.Object) []string {
+		q := obj.(*jit.JITAccessRequest)
+		if q.Status.Decision != "" || q.DeletionTimestamp != nil {
+			return nil
+		}
+		if field == policyIndex {
+			return []string{q.Spec.PolicyRef.Name}
+		}
+		if ref := q.Spec.Approval.ApprovalGatewayRef; ref != nil {
+			return []string{ref.Name}
+		}
+		return nil
+	}
+}
+
+func (r *JITAccessRequestReconciler) dependents(ctx context.Context, obj client.Object) []ctrl.Request {
+	field := policyIndex
+	if _, ok := obj.(*jit.JITApprovalGateway); ok {
+		field = gatewayIndex
+	}
+	var requests jit.JITAccessRequestList
+	if err := r.List(ctx, &requests, client.InNamespace(obj.GetNamespace()), client.MatchingFields{field: obj.GetName()}); err != nil {
+		log.FromContext(ctx).Error(err, "Cannot list pending requests for dependency")
+		return nil
+	}
+	keys := make([]ctrl.Request, len(requests.Items))
+	for i := range requests.Items {
+		keys[i].NamespacedName = client.ObjectKeyFromObject(&requests.Items[i])
+	}
+	return keys
+}
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *JITAccessRequestReconciler) SetupWithManager(mgr ctrl.Manager, rotated <-chan event.GenericEvent) error {
 	if r.Resolve == nil {
 		return errors.New("missing approval provider resolver")
 	}
-	const policyIndex, gatewayIndex = "pendingPolicy", "pendingGateway"
 	for _, field := range []string{policyIndex, gatewayIndex} {
-		err := mgr.GetFieldIndexer().IndexField(context.Background(), &jit.JITAccessRequest{}, field, func(obj client.Object) []string {
-			q := obj.(*jit.JITAccessRequest)
-			if q.Status.Decision != "" || q.DeletionTimestamp != nil {
-				return nil
-			}
-			if field == policyIndex {
-				return []string{q.Spec.PolicyRef.Name}
-			}
-			if ref := q.Spec.Approval.ApprovalGatewayRef; ref != nil {
-				return []string{ref.Name}
-			}
-			return nil
-		})
-		if err != nil {
+		if err := mgr.GetFieldIndexer().IndexField(context.Background(), &jit.JITAccessRequest{}, field, pendingDependency(field)); err != nil {
 			return err
 		}
 	}
-	dependents := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []ctrl.Request {
-		field := policyIndex
-		if _, ok := obj.(*jit.JITApprovalGateway); ok {
-			field = gatewayIndex
-		}
-		var requests jit.JITAccessRequestList
-		if err := r.List(ctx, &requests, client.InNamespace(obj.GetNamespace()), client.MatchingFields{field: obj.GetName()}); err != nil {
-			log.FromContext(ctx).Error(err, "Cannot list pending requests for dependency")
-			return nil
-		}
-		keys := make([]ctrl.Request, len(requests.Items))
-		for i := range requests.Items {
-			keys[i].NamespacedName = client.ObjectKeyFromObject(&requests.Items[i])
-		}
-		return keys
-	})
+	dependents := handler.EnqueueRequestsFromMapFunc(r.dependents)
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&jit.JITAccessRequest{}).
 		Watches(&jit.JITAccessPolicy{}, dependents).

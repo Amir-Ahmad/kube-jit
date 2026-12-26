@@ -24,11 +24,18 @@ description = "Run Go static checks"
 run = "go vet ./..."
 
 [tasks.test]
-description = "Run Go tests"
-run = "go test ./..."
+description = "Run Go tests with the race detector"
+run = "go test -race ./..."
+
+[tasks.coverage]
+description = "Report combined coverage of internal packages, including cross-package calls"
+run = '''
+go test -coverpkg=./internal/... -coverprofile=coverage.out ./internal/...
+go tool cover -func=coverage.out
+'''
 
 [tasks.e2e]
 description = "Run Go end-to-end tests against kind"
-depends = ["kind:deploy"]
+depends = ["kind:deploy --mock-telegram"]
 env.RUN_E2E = "1"
 run = "go test -count=1 -v ./e2e/..."

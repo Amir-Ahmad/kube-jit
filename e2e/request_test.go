@@ -7,16 +7,25 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	jit "github.com/Amir-Ahmad/kube-jit/api/v1alpha1"
 )
+
+func TestMain(m *testing.M) {
+	log.SetLogger(logr.Discard())
+	os.Exit(m.Run())
+}
 
 func TestRequestDecision(t *testing.T) {
 	c := kindClient(t)
@@ -44,7 +53,7 @@ func TestRequestDecision(t *testing.T) {
 	}
 }
 
-func kindClient(t *testing.T) client.Client {
+func kindConfig(t *testing.T) *rest.Config {
 	t.Helper()
 	if os.Getenv("RUN_E2E") != "1" {
 		t.Skip("set RUN_E2E=1 to run against kind")
@@ -54,27 +63,44 @@ func kindClient(t *testing.T) client.Client {
 	cfg, err := clientcmd.NewNonInteractiveClientConfig(*config, "kind-kube-jit", &clientcmd.ConfigOverrides{}, nil).ClientConfig()
 	require.NoError(t, err)
 
+	return cfg
+}
+
+func kindClient(t *testing.T) client.Client {
+	t.Helper()
+	cfg := kindConfig(t)
 	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, jit.AddToScheme(scheme))
 	c, err := client.New(cfg, client.Options{Scheme: scheme})
 	require.NoError(t, err)
 	return c
 }
 
-func TestPolicyChangeWakesPendingRequest(t *testing.T) {
-	c := kindClient(t)
-	q := newRequest(time.Now().Add(time.Minute))
+func createForTest(t *testing.T, c client.Client, obj client.Object) {
+	t.Helper()
+	require.NoError(t, c.Create(t.Context(), obj))
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		assert.NoError(t, client.IgnoreNotFound(c.Delete(ctx, obj)))
+	})
+}
+
+func bindPolicy(t *testing.T, c client.Client, q *jit.JITAccessRequest) *jit.JITAccessPolicy {
 	policy := &jit.JITAccessPolicy{
 		ObjectMeta: metav1.ObjectMeta{GenerateName: "e2e-"},
 		Spec:       jit.PolicySpec{Subjects: []jit.ServiceAccount{q.Spec.Caller}, ExecutionServiceAccount: q.Spec.ExecutionServiceAccount, Approval: q.Spec.Approval},
 	}
-	require.NoError(t, c.Create(t.Context(), policy))
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		assert.NoError(t, client.IgnoreNotFound(c.Delete(ctx, policy)))
-	})
+	createForTest(t, c, policy)
 	q.Spec.PolicyRef = jit.PolicyRef{Name: policy.Name, UID: policy.UID, Generation: policy.Generation}
+	return policy
+}
+
+func TestPolicyChangeWakesPendingRequest(t *testing.T) {
+	c := kindClient(t)
+	q := newRequest(time.Now().Add(time.Minute))
+	policy := bindPolicy(t, c, q)
 	key := submit(t, c, q)
 	// The missing gateway keeps this request pending. A policy event must
 	// invalidate it before the next 15-second delivery retry.
@@ -138,11 +164,6 @@ func createRequest(t *testing.T, c client.Client, expiresAt time.Time) client.Ob
 
 func submit(t *testing.T, c client.Client, request *jit.JITAccessRequest) client.ObjectKey {
 	t.Helper()
-	require.NoError(t, c.Create(t.Context(), request))
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		assert.NoError(t, client.IgnoreNotFound(c.Delete(ctx, request)))
-	})
+	createForTest(t, c, request)
 	return client.ObjectKeyFromObject(request)
 }
