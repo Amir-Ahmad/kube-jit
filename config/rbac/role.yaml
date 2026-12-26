@@ -5,6 +5,18 @@ metadata:
   name: kube-jit-controller
 rules:
 - apiGroups:
+  - authentication.k8s.io
+  resources:
+  - tokenreviews
+  verbs:
+  - create
+- apiGroups:
+  - authorization.k8s.io
+  resources:
+  - subjectaccessreviews
+  verbs:
+  - create
+- apiGroups:
   - kube-jit.amir-ahmad.github.io
   resources:
   - jitaccesspolicies
@@ -45,6 +57,7 @@ rules:
   resources:
   - jitaccessrequests
   verbs:
+  - create
   - delete
   - get
   - list

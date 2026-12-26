@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -10,18 +11,23 @@ import (
 
 	"github.com/caarlos0/env/v11"
 	"github.com/go-logr/logr"
+	authn "k8s.io/api/authentication/v1"
+	authz "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/certwatcher"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metrics "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	jit "github.com/Amir-Ahmad/kube-jit/api/v1alpha1"
 	"github.com/Amir-Ahmad/kube-jit/internal/approval"
 	"github.com/Amir-Ahmad/kube-jit/internal/controller"
+	"github.com/Amir-Ahmad/kube-jit/internal/proxy"
 	"github.com/Amir-Ahmad/kube-jit/internal/telegram"
 )
 
@@ -55,6 +61,12 @@ func run(ctx context.Context) error {
 		return err
 	}
 	scheme := runtime.NewScheme()
+	if err := authn.AddToScheme(scheme); err != nil {
+		return err
+	}
+	if err := authz.AddToScheme(scheme); err != nil {
+		return err
+	}
 	if err := corev1.AddToScheme(scheme); err != nil {
 		return err
 	}
@@ -105,7 +117,37 @@ func run(ctx context.Context) error {
 	if err := reconciler.SetupWithManager(mgr, rotated); err != nil {
 		return err
 	}
+	if err := setupProxy(mgr, c.Namespace); err != nil {
+		return err
+	}
 	return mgr.Start(ctx)
+}
+
+func setupProxy(mgr manager.Manager, namespace string) error {
+	const cert, key = "/var/run/kube-jit/tls/tls.crt", "/var/run/kube-jit/tls/tls.key"
+	if _, err := os.Stat(cert); errors.Is(err, os.ErrNotExist) {
+		slog.Warn("proxy disabled: no serving certificate mounted", "path", cert)
+		return nil
+	}
+	watcher, err := certwatcher.New(cert, key)
+	if err != nil {
+		return err
+	}
+	if err := mgr.Add(watcher); err != nil {
+		return err
+	}
+	handler, err := proxy.New(mgr.GetConfig(), mgr.GetAPIReader(), mgr.GetClient(), namespace)
+	if err != nil {
+		return err
+	}
+	listener, err := tls.Listen("tcp", ":8443", &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: watcher.GetCertificate})
+	if err != nil {
+		return err
+	}
+	shutdown := 10 * time.Second
+	return mgr.Add(&manager.Server{Name: "proxy", Listener: listener, ShutdownTimeout: &shutdown, Server: &http.Server{
+		Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: time.Minute, WriteTimeout: 5 * time.Minute,
+	}})
 }
 
 func resolveProvider(ctx context.Context, reader client.Reader, gateway *jit.JITApprovalGateway) (approval.Provider, error) {

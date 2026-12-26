@@ -5,6 +5,16 @@
 set -euo pipefail
 source .config/mise/kind.sh
 
+k apply -f config/service.yaml
+if [[ -z $(k -n kube-jit get secret kube-jit-tls --ignore-not-found -o name) ]]; then
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 365 \
+    -subj '/CN=kube-jit.kube-jit.svc' -addext 'subjectAltName=DNS:kube-jit.kube-jit.svc' \
+    -keyout "$tmp/key" -out "$tmp/cert"
+  k -n kube-jit create secret tls kube-jit-tls --cert="$tmp/cert" --key="$tmp/key"
+fi
+
 arch=$(k get node "$cluster-control-plane" -o jsonpath='{.status.nodeInfo.architecture}')
 # Keep test binaries out of the production Docker build context.
 build_image() {

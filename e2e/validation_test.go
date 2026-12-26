@@ -37,10 +37,15 @@ func TestControllerRBAC(t *testing.T) {
 	require.NoError(t, err)
 	ctx := t.Context()
 	require.NoError(t, c.List(ctx, &jit.JITAccessRequestList{}, client.InNamespace("kube-jit")))
+	q := newRequest(time.Now().Add(time.Minute))
+	require.NoError(t, c.Create(ctx, q, client.DryRunAll))
+	outside := newRequest(time.Now().Add(time.Minute))
+	outside.Namespace = "default"
 	for name, err := range map[string]error{
-		"list secrets":           c.List(ctx, &corev1.SecretList{}, client.InNamespace("kube-jit")),
-		"read outside namespace": c.List(ctx, &jit.JITAccessRequestList{}, client.InNamespace("default")),
-		"create requests":        c.Create(ctx, newRequest(time.Now().Add(time.Minute)), client.DryRunAll),
+		"list secrets":             c.List(ctx, &corev1.SecretList{}, client.InNamespace("kube-jit")),
+		"read outside namespace":   c.List(ctx, &jit.JITAccessRequestList{}, client.InNamespace("default")),
+		"create outside namespace": c.Create(ctx, outside, client.DryRunAll),
+		"update request spec":      c.Update(ctx, q, client.DryRunAll),
 	} {
 		require.True(t, apierrors.IsForbidden(err), "%s: %v", name, err)
 	}

@@ -28,6 +28,11 @@ spec:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
+      volumes:
+        - name: tls
+          secret:
+            secretName: kube-jit-tls
+            optional: true
       containers:
         - name: kube-jit
           image: kube-jit:dev
@@ -47,7 +52,13 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+          volumeMounts:
+            - name: tls
+              mountPath: /var/run/kube-jit/tls
+              readOnly: true
           ports:
+            - name: https
+              containerPort: 8443
             - name: health
               containerPort: 8081
           livenessProbe:

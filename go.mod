@@ -8,6 +8,7 @@ require (
 	github.com/stretchr/testify v1.12.1
 	k8s.io/api v0.38.0
 	k8s.io/apimachinery v0.38.0
+	k8s.io/apiserver v0.38.0
 	k8s.io/client-go v0.38.0
 	sigs.k8s.io/controller-runtime v0.25.1-0.20261218201948-2d47743cb31c
 )

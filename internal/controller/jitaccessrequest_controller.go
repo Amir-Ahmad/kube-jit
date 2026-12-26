@@ -39,7 +39,9 @@ func (r *JITAccessRequestReconciler) now() time.Time {
 }
 
 // +kubebuilder:rbac:groups=kube-jit.amir-ahmad.github.io,resources=jitaccesspolicies,verbs=get;list;watch
-// +kubebuilder:rbac:groups=kube-jit.amir-ahmad.github.io,namespace=kube-jit,resources=jitaccessrequests,verbs=get;list;watch;delete
+// +kubebuilder:rbac:groups=authentication.k8s.io,resources=tokenreviews,verbs=create
+// +kubebuilder:rbac:groups=authorization.k8s.io,resources=subjectaccessreviews,verbs=create
+// +kubebuilder:rbac:groups=kube-jit.amir-ahmad.github.io,namespace=kube-jit,resources=jitaccessrequests,verbs=create;get;list;watch;delete
 // +kubebuilder:rbac:groups=kube-jit.amir-ahmad.github.io,namespace=kube-jit,resources=jitaccessrequests/status,verbs=update
 // +kubebuilder:rbac:groups=kube-jit.amir-ahmad.github.io,namespace=kube-jit,resources=jitapprovalgateways,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",namespace=kube-jit,resources=secrets,verbs=get

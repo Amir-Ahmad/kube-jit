@@ -35,6 +35,8 @@ mkdir -p bin
   echo '---'
   kubectl kustomize config/rbac
   echo '---'
+  cat config/service.yaml
+  echo '---'
   # Unlike set image, patch also prints the Deployment when the image is unchanged.
   kubectl patch --local -f config/deployment.yaml -o yaml -p "
 spec:
