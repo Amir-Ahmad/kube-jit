@@ -10,6 +10,8 @@ rules:
   - jitaccesspolicies
   verbs:
   - get
+  - list
+  - watch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -43,6 +45,7 @@ rules:
   resources:
   - jitaccessrequests
   verbs:
+  - delete
   - get
   - list
   - watch
@@ -58,3 +61,5 @@ rules:
   - jitapprovalgateways
   verbs:
   - get
+  - list
+  - watch

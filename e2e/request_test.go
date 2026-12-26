@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/clientcmd"
@@ -60,9 +61,60 @@ func kindClient(t *testing.T) client.Client {
 	return c
 }
 
-func createRequest(t *testing.T, c client.Client, expiresAt time.Time) client.ObjectKey {
-	t.Helper()
-	request := &jit.JITAccessRequest{
+func TestPolicyChangeWakesPendingRequest(t *testing.T) {
+	c := kindClient(t)
+	q := newRequest(time.Now().Add(time.Minute))
+	policy := &jit.JITAccessPolicy{
+		ObjectMeta: metav1.ObjectMeta{GenerateName: "e2e-"},
+		Spec:       jit.PolicySpec{Subjects: []jit.ServiceAccount{q.Spec.Caller}, ExecutionServiceAccount: q.Spec.ExecutionServiceAccount, Approval: q.Spec.Approval},
+	}
+	require.NoError(t, c.Create(t.Context(), policy))
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		assert.NoError(t, client.IgnoreNotFound(c.Delete(ctx, policy)))
+	})
+	q.Spec.PolicyRef = jit.PolicyRef{Name: policy.Name, UID: policy.UID, Generation: policy.Generation}
+	key := submit(t, c, q)
+	// The missing gateway keeps this request pending. A policy event must
+	// invalidate it before the next 15-second delivery retry.
+	var got jit.JITAccessRequest
+	require.Never(t, func() bool {
+		return c.Get(t.Context(), key, &got) == nil && got.Status.Decision != ""
+	}, time.Second, 100*time.Millisecond)
+	policy.Spec.Approval.AllowedMinutes = []int32{5}
+	require.NoError(t, c.Update(t.Context(), policy))
+	require.Eventually(t, func() bool {
+		return c.Get(t.Context(), key, &got) == nil && got.Status.Decision == "Denied"
+	}, 5*time.Second, 100*time.Millisecond)
+}
+
+func TestRequiresCallerUID(t *testing.T) {
+	c := kindClient(t)
+	q := newRequest(time.Now().Add(time.Minute))
+	q.Spec.CallerUID = ""
+	err := c.Create(t.Context(), q, client.DryRunAll)
+	require.True(t, apierrors.IsInvalid(err), "expected invalid caller UID, got %v", err)
+}
+
+func TestRequestRetention(t *testing.T) {
+	c := kindClient(t)
+	key := createRequest(t, c, time.Now().Add(-time.Minute))
+	var q jit.JITAccessRequest
+	require.Eventually(t, func() bool {
+		return c.Get(t.Context(), key, &q) == nil && q.Status.Decision == "Expired"
+	}, time.Minute, 250*time.Millisecond)
+	// Simulate a decision older than the kind deployment's one-hour retention.
+	old := metav1.NewTime(time.Now().Add(-30 * 24 * time.Hour))
+	q.Status.DecidedAt = &old
+	require.NoError(t, c.Status().Update(t.Context(), &q))
+	require.Eventually(t, func() bool {
+		return apierrors.IsNotFound(c.Get(t.Context(), key, &q))
+	}, 10*time.Second, 250*time.Millisecond)
+}
+
+func newRequest(expiresAt time.Time) *jit.JITAccessRequest {
+	return &jit.JITAccessRequest{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "kube-jit", GenerateName: "e2e-"},
 		Spec: jit.RequestSpec{
 			Caller:                  jit.ServiceAccount{Namespace: "default", Name: "caller"},
@@ -77,6 +129,15 @@ func createRequest(t *testing.T, c client.Client, expiresAt time.Time) client.Ob
 			ExpiresAt:               metav1.NewTime(expiresAt),
 		},
 	}
+}
+
+func createRequest(t *testing.T, c client.Client, expiresAt time.Time) client.ObjectKey {
+	t.Helper()
+	return submit(t, c, newRequest(expiresAt))
+}
+
+func submit(t *testing.T, c client.Client, request *jit.JITAccessRequest) client.ObjectKey {
+	t.Helper()
 	require.NoError(t, c.Create(t.Context(), request))
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

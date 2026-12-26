@@ -33,23 +33,23 @@ func gatewayKey(q *jit.JITAccessRequest) client.ObjectKey {
 	return client.ObjectKey{Namespace: q.Namespace, Name: q.Spec.Approval.ApprovalGatewayRef.Name}
 }
 
-// ForRequest resolves the gateway and its Secret without caching credentials.
+// ForRequest resolves the gateway and its Secret directly for delivery and authorization.
 func ForRequest(ctx context.Context, reader client.Reader, q *jit.JITAccessRequest) (*Bot, error) {
 	if q.Spec.Approval.ApprovalGatewayRef == nil {
 		return nil, errors.New("missing approval gateway reference")
 	}
-	return loadBot(ctx, reader, gatewayKey(q))
-}
-
-func loadBot(ctx context.Context, reader client.Reader, key client.ObjectKey) (*Bot, error) {
 	var gateway jit.JITApprovalGateway
-	if err := reader.Get(ctx, key, &gateway); err != nil {
+	if err := reader.Get(ctx, gatewayKey(q), &gateway); err != nil {
 		return nil, err
 	}
+	return loadBot(ctx, reader, &gateway)
+}
+
+func loadBot(ctx context.Context, reader client.Reader, gateway *jit.JITApprovalGateway) (*Bot, error) {
 	config := gateway.Spec.Telegram
 	ref := config.BotTokenSecretRef
 	var secret corev1.Secret
-	if err := reader.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: ref.Name}, &secret); err != nil {
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: gateway.Namespace, Name: ref.Name}, &secret); err != nil {
 		return nil, err
 	}
 	if gateway.DeletionTimestamp != nil || secret.DeletionTimestamp != nil {
@@ -163,16 +163,20 @@ func (b *Bot) Send(ctx context.Context, q *jit.JITAccessRequest) (*jit.TelegramM
 	return &jit.TelegramMessage{BotID: b.id, ChatID: msg.Chat.ID, MessageID: msg.ID}, nil
 }
 
+// Disable removes the buttons on a known duplicate without deleting the audit text.
+func (b *Bot) Disable(ctx context.Context, msg *jit.TelegramMessage) error {
+	return b.call(ctx, "editMessageReplyMarkup", map[string]any{
+		"chat_id": msg.ChatID, "message_id": msg.MessageID,
+		"reply_markup": map[string]any{"inline_keyboard": [][]button{}},
+	}, nil)
+}
+
 func (b *Bot) updates(ctx context.Context, offset int64) ([]update, error) {
 	var updates []update
 	err := b.call(ctx, "getUpdates", map[string]any{"offset": offset, "allowed_updates": []string{"callback_query"}}, &updates)
 	return updates, err
 }
 
-func (b *Bot) answer(ctx context.Context, cb callback, accepted bool) error {
-	text := "Not authorized or request no longer pending."
-	if accepted {
-		text = "Decision recorded."
-	}
+func (b *Bot) answer(ctx context.Context, cb callback, text string) error {
 	return b.call(ctx, "answerCallbackQuery", map[string]string{"callback_query_id": cb.ID, "text": text}, nil)
 }

@@ -28,6 +28,7 @@ func fixture(t *testing.T) *JITAccessRequestReconciler {
 		ObjectMeta: metav1.ObjectMeta{Namespace: req.Namespace, Name: req.Name, UID: "uid"},
 		Spec: jit.RequestSpec{
 			Caller:                  jit.ServiceAccount{Namespace: "work", Name: "reader"},
+			CallerUID:               "reader-uid",
 			ExecutionServiceAccount: jit.ServiceAccount{Namespace: "work", Name: "editor"},
 			PolicyRef:               jit.PolicyRef{Name: "edit", UID: "policy", Generation: 2},
 			Approval: jit.Approval{

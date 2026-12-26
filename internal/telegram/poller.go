@@ -2,18 +2,28 @@ package telegram
 
 import (
 	"context"
+	"errors"
+	"maps"
 	"slices"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	jit "github.com/Amir-Ahmad/kube-jit/api/v1alpha1"
 )
 
-const pendingIndex = "pendingTelegram"
+const (
+	pendingIndex  = "pendingTelegram"
+	maxPolls      = 8
+	maxAttempts   = 4
+	credentialTTL = 30 * time.Second
+)
 
 // Decision is an authenticated button selection. The controller checks whether
 // the policy still permits the action and duration before writing status.
@@ -30,22 +40,51 @@ type poller struct {
 	cache     client.Reader
 	apiReader client.Reader
 	handle    DecisionHandler
+	rotated   chan<- event.GenericEvent
+
+	gateways map[client.ObjectKey]cachedGateway
+	bots     map[int64]*botState
+	slots    chan struct{}
+	workers  sync.WaitGroup
+}
+
+type cachedGateway struct {
+	version   string
+	refreshAt time.Time
+	bot       *Bot
+}
+
+// Only one worker owns a bot's offset and retry state at a time.
+type botState struct {
+	running   atomic.Bool
+	namespace string
+	offset    int64
+	attempts  map[int64]int
+}
+
+func newPoller(cache, apiReader client.Reader, handle DecisionHandler, rotated chan<- event.GenericEvent) *poller {
+	return &poller{
+		cache: cache, apiReader: apiReader, handle: handle, rotated: rotated,
+		gateways: make(map[client.ObjectKey]cachedGateway),
+		bots:     make(map[int64]*botState),
+		slots:    make(chan struct{}, maxPolls),
+	}
 }
 
 // SetupWithManager registers one bot-wide update consumer on the elected manager.
-func SetupWithManager(mgr ctrl.Manager, handle DecisionHandler) error {
+func SetupWithManager(mgr ctrl.Manager, handle DecisionHandler, rotated chan<- event.GenericEvent) error {
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &jit.JITAccessRequest{}, pendingIndex, pendingPrompt); err != nil {
 		return err
 	}
-	return mgr.Add(&poller{cache: mgr.GetCache(), apiReader: mgr.GetAPIReader(), handle: handle})
+	return mgr.Add(newPoller(mgr.GetCache(), mgr.GetAPIReader(), handle, rotated))
 }
 
 func isPending(q *jit.JITAccessRequest) bool {
-	return q.Status.Decision == "" && q.DeletionTimestamp == nil &&
-		q.Status.TelegramMessage != nil && q.Spec.Approval.ApprovalGatewayRef != nil
+	return q.Status.Decision == "" && q.DeletionTimestamp == nil && q.Spec.Approval.ApprovalGatewayRef != nil
 }
 
 func pendingPrompt(o client.Object) []string {
+	// Include requests whose receipt hasn't reached the informer yet.
 	if isPending(o.(*jit.JITAccessRequest)) {
 		return []string{"pending"}
 	}
@@ -57,77 +96,176 @@ func (*poller) NeedLeaderElection() bool { return true }
 func (p *poller) Start(ctx context.Context) error {
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
-	offsets := make(map[int64]int64)
+	defer p.workers.Wait()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-tick.C:
-			if err := p.pollOnce(ctx, offsets); err != nil {
+			if err := p.pollOnce(ctx); err != nil {
 				log.FromContext(ctx).Error(err, "Cannot list pending prompts")
 			}
 		}
 	}
 }
 
-func (p *poller) pollOnce(ctx context.Context, offsets map[int64]int64) error {
+// Polling credentials are short-lived and only kept for active gateways. Don't
+// grant list/watch access to Secrets. Dispatch always re-reads the real Secret.
+func (p *poller) gateway(ctx context.Context, key client.ObjectKey) (*Bot, bool, error) {
+	var g jit.JITApprovalGateway
+	if err := p.cache.Get(ctx, key, &g); err != nil {
+		delete(p.gateways, key)
+		return nil, false, err
+	}
+	if entry, ok := p.gateways[key]; ok && entry.version == g.ResourceVersion && time.Now().Before(entry.refreshAt) {
+		return entry.bot, false, nil
+	}
+	b, err := loadBot(ctx, p.apiReader, &g)
+	p.gateways[key] = cachedGateway{version: g.ResourceVersion, refreshAt: time.Now().Add(credentialTTL), bot: b}
+	return b, true, err
+}
+
+func (p *poller) pollOnce(ctx context.Context) error {
 	var pending jit.JITAccessRequestList
 	if err := p.cache.List(ctx, &pending, client.MatchingFields{pendingIndex: "pending"}); err != nil {
 		return err
 	}
 	keys := make(map[string]client.ObjectKey)
-	gateways := make(map[client.ObjectKey]bool)
+	gateways := make(map[client.ObjectKey][]*jit.JITAccessRequest)
 	for i := range pending.Items {
 		q := &pending.Items[i]
 		keys[string(q.UID)] = client.ObjectKeyFromObject(q)
-		gateways[gatewayKey(q)] = true
+		if q.Status.TelegramMessage != nil {
+			key := gatewayKey(q)
+			gateways[key] = append(gateways[key], q)
+		}
 	}
+	maps.DeleteFunc(p.gateways, func(key client.ObjectKey, _ cachedGateway) bool { return gateways[key] == nil })
 	// getUpdates consumes a bot-wide queue. Several gateways may share a bot.
 	bots := make(map[int64]*Bot)
-	for key := range gateways {
-		b, err := loadBot(ctx, p.apiReader, key)
+	for key, requests := range gateways {
+		b, refreshed, err := p.gateway(ctx, key)
 		if err != nil {
 			log.FromContext(ctx).Error(err, "Cannot load Telegram gateway", "gateway", key)
+		}
+		if b == nil {
 			continue
 		}
+		if refreshed && p.rotated != nil {
+			for _, q := range requests {
+				if !b.Matches(q.Status.TelegramMessage) {
+					// The Secret may have rotated to a different bot without a gateway event.
+					select {
+					case p.rotated <- event.GenericEvent{Object: q}:
+					case <-ctx.Done():
+						return nil
+					}
+				}
+			}
+		}
 		bots[b.id] = b
-	}
-	for id := range offsets {
-		if bots[id] == nil {
-			delete(offsets, id)
+		if p.bots[b.id] == nil {
+			p.bots[b.id] = &botState{namespace: key.Namespace}
 		}
 	}
+	maps.DeleteFunc(p.bots, func(id int64, s *botState) bool { return bots[id] == nil && !s.running.Load() })
 	for id, b := range bots {
-		next, err := p.pollBot(ctx, b, keys, offsets[id])
-		offsets[id] = next
-		if err != nil {
-			log.FromContext(ctx).Error(err, "Cannot process Telegram updates", "botID", id)
+		s := p.bots[id]
+		if !s.running.CompareAndSwap(false, true) {
+			continue
 		}
+		p.workers.Go(func() {
+			defer s.running.Store(false)
+			select {
+			case p.slots <- struct{}{}:
+				defer func() { <-p.slots }()
+			case <-ctx.Done():
+				return
+			}
+			if err := p.pollBot(ctx, b, keys, s); err != nil {
+				log.FromContext(ctx).Error(err, "Cannot process Telegram updates", "botID", id)
+			}
+		})
 	}
 	return nil
 }
 
-func (p *poller) pollBot(ctx context.Context, b *Bot, keys map[string]client.ObjectKey, offset int64) (int64, error) {
-	updates, err := b.updates(ctx, offset)
+var errNotReady = errors.New("Telegram prompt not yet recorded")
+
+// Hold Telegram's acknowledgement at the first retryable update, but continue
+// processing other requests in this batch. Completed updates behind the gap
+// are skipped on replay. Telegram retains unacknowledged work across restarts.
+func (p *poller) pollBot(ctx context.Context, b *Bot, keys map[string]client.ObjectKey, s *botState) error {
+	updates, err := b.updates(ctx, s.offset)
 	if err != nil {
-		return offset, err
+		return err
 	}
+	if s.attempts == nil {
+		s.attempts = make(map[int64]int)
+	}
+	const done = -1
+	blocked := make(map[string]bool)
+	var failures []error
+	// Don't wait for another poll on a cache miss: the decision deadline may
+	// be close. Share one live list per batch only to route to an uncached Get.
+	liveRoutes := sync.OnceValues(func() (map[string]client.ObjectKey, error) {
+		var live jit.JITAccessRequestList
+		if err := p.apiReader.List(ctx, &live, client.InNamespace(s.namespace)); err != nil {
+			return nil, err
+		}
+		routes := make(map[string]client.ObjectKey, len(live.Items))
+		for i := range live.Items {
+			q := &live.Items[i]
+			routes[string(q.UID)] = client.ObjectKeyFromObject(q)
+		}
+		return routes, nil
+	})
 	for _, u := range updates {
 		cb := u.Callback
-		uid, _ := cb.parts()
-		if key, ok := keys[uid]; ok && cb.ID != "" {
-			accepted, err := p.dispatch(ctx, key, b, cb)
-			if err != nil {
-				// Retry the same update if the status write failed.
-				return offset, err
+		uid, action := cb.parts()
+		if cb.ID == "" || uid == "" || action == "" || s.attempts[u.ID] == done {
+			if len(blocked) == 0 {
+				s.offset = u.ID + 1
 			}
-			if err := b.answer(ctx, cb, accepted); err != nil {
-				log.FromContext(ctx).Error(err, "Cannot answer Telegram callback")
-			}
+			continue
 		}
-		offset = u.ID + 1
+		if blocked[uid] {
+			continue
+		}
+		s.attempts[u.ID]++
+		key, found := keys[uid]
+		var err error
+		if !found {
+			var routes map[string]client.ObjectKey
+			routes, err = liveRoutes()
+			key, found = routes[uid]
+		}
+		accepted := false
+		if found {
+			accepted, err = p.dispatch(ctx, key, b, cb)
+		}
+		if err != nil && s.attempts[u.ID] < maxAttempts {
+			blocked[uid] = true
+			failures = append(failures, err)
+			continue
+		}
+		text := "Not authorized or request no longer pending."
+		if err != nil {
+			log.FromContext(ctx).Error(err, "Telegram callback retries exhausted", "botID", b.id, "updateID", u.ID)
+			text = "Could not record decision. Please try again."
+		} else if accepted {
+			text = "Decision recorded."
+		}
+		if err := b.answer(ctx, cb, text); err != nil {
+			log.FromContext(ctx).Error(err, "Cannot answer Telegram callback")
+		}
+		s.attempts[u.ID] = done
+		if len(blocked) == 0 {
+			s.offset = u.ID + 1
+		}
 	}
-	return offset, nil
+	maps.DeleteFunc(s.attempts, func(id int64, _ int) bool { return id < s.offset })
+	return errors.Join(failures...)
 }
 
 // Cached keys only route updates. Authenticate against the live request, gateway
@@ -138,16 +276,23 @@ func (p *poller) dispatch(ctx context.Context, key client.ObjectKey, source *Bot
 		return false, client.IgnoreNotFound(err)
 	}
 	uid, action := cb.parts()
-	msg := q.Status.TelegramMessage
-	if string(q.UID) != uid || !isPending(&q) || msg.BotID != source.id ||
-		msg.MessageID != cb.Message.ID || msg.ChatID != cb.Message.Chat.ID {
+	if string(q.UID) != uid || !isPending(&q) {
 		return false, nil
 	}
 	b, err := ForRequest(ctx, p.apiReader, &q)
 	if err != nil {
 		return false, err
 	}
-	if b.token != source.token || !b.Matches(msg) || !slices.Contains(b.config.ApproverIDs, cb.From.ID) {
+	if b.token != source.token || b.config.ChatID != cb.Message.Chat.ID || !slices.Contains(b.config.ApproverIDs, cb.From.ID) {
+		return false, nil
+	}
+	// Both initial delivery and a replacement after a gateway change can
+	// race the status write. Never authorize against the wrong receipt.
+	msg := q.Status.TelegramMessage
+	if !b.Matches(msg) {
+		return false, errNotReady
+	}
+	if msg.MessageID != cb.Message.ID {
 		return false, nil
 	}
 	d := Decision{ApproverID: cb.From.ID}

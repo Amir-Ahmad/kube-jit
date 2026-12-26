@@ -6,11 +6,16 @@ import (
 	"slices"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	jit "github.com/Amir-Ahmad/kube-jit/api/v1alpha1"
 	"github.com/Amir-Ahmad/kube-jit/internal/telegram"
@@ -21,6 +26,7 @@ type JITAccessRequestReconciler struct {
 	client.Client
 	APIReader client.Reader
 	Scheme    *runtime.Scheme
+	Retention time.Duration
 	clock     func() time.Time
 }
 
@@ -31,22 +37,25 @@ func (r *JITAccessRequestReconciler) now() time.Time {
 	return time.Now()
 }
 
-// +kubebuilder:rbac:groups=kube-jit.amir-ahmad.github.io,resources=jitaccesspolicies,verbs=get
-// +kubebuilder:rbac:groups=kube-jit.amir-ahmad.github.io,namespace=kube-jit,resources=jitaccessrequests,verbs=get;list;watch
+// +kubebuilder:rbac:groups=kube-jit.amir-ahmad.github.io,resources=jitaccesspolicies,verbs=get;list;watch
+// +kubebuilder:rbac:groups=kube-jit.amir-ahmad.github.io,namespace=kube-jit,resources=jitaccessrequests,verbs=get;list;watch;delete
 // +kubebuilder:rbac:groups=kube-jit.amir-ahmad.github.io,namespace=kube-jit,resources=jitaccessrequests/status,verbs=update
-// +kubebuilder:rbac:groups=kube-jit.amir-ahmad.github.io,namespace=kube-jit,resources=jitapprovalgateways,verbs=get
+// +kubebuilder:rbac:groups=kube-jit.amir-ahmad.github.io,namespace=kube-jit,resources=jitapprovalgateways,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",namespace=kube-jit,resources=secrets,verbs=get
 // +kubebuilder:rbac:groups="",namespace=kube-jit,resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=coordination.k8s.io,namespace=kube-jit,resources=leases,verbs=get;create;update
 
-// Reconcile sends a prompt once and expires undecided requests at their deadline.
+// Reconcile delivers approval prompts and schedules decision and retention deadlines.
 func (r *JITAccessRequestReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var q jit.JITAccessRequest
 	if err := r.APIReader.Get(ctx, req.NamespacedName, &q); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if q.Status.Decision != "" || q.DeletionTimestamp != nil {
+	if q.DeletionTimestamp != nil {
 		return ctrl.Result{}, nil
+	}
+	if q.Status.Decision != "" {
+		return r.cleanup(ctx, &q)
 	}
 	if !r.now().Before(q.Spec.ExpiresAt.Time) {
 		return ctrl.Result{}, r.finish(ctx, &q, "Expired", 0, 0)
@@ -58,11 +67,35 @@ func (r *JITAccessRequestReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	if err == nil {
 		err = r.notify(ctx, &q)
 	}
-	// A missing gateway or delivery failure must not back off past the deadline.
+	// Successfully delivered prompts only need their deadline and dependency events.
+	after := q.Spec.ExpiresAt.Sub(r.now())
 	if err != nil {
 		log.FromContext(ctx).Error(err, "Cannot deliver approval prompt")
+		after = min(15*time.Second, after)
 	}
-	return ctrl.Result{RequeueAfter: max(time.Millisecond, min(15*time.Second, q.Spec.ExpiresAt.Sub(r.now())))}, nil
+	return ctrl.Result{RequeueAfter: max(time.Millisecond, after)}, nil
+}
+
+func (r *JITAccessRequestReconciler) cleanup(ctx context.Context, q *jit.JITAccessRequest) (ctrl.Result, error) {
+	if r.Retention <= 0 || q.Status.DecidedAt == nil {
+		return ctrl.Result{}, nil
+	}
+	end := q.Status.DecidedAt.Time
+	switch q.Status.Decision {
+	case "ApprovedTimed":
+		if q.Status.ValidUntil == nil {
+			return ctrl.Result{}, nil
+		}
+		end = q.Status.ValidUntil.Time
+	case "ApprovedOnce":
+		// No consumption marker: keep the whole original request window.
+		end = q.Spec.ExpiresAt.Time
+	}
+	if wait := end.Add(r.Retention).Sub(r.now()); wait > 0 {
+		return ctrl.Result{RequeueAfter: wait}, nil
+	}
+	err := r.Delete(ctx, q, client.Preconditions{UID: &q.UID, ResourceVersion: &q.ResourceVersion})
+	return ctrl.Result{}, client.IgnoreNotFound(err)
 }
 
 func (r *JITAccessRequestReconciler) validPolicy(ctx context.Context, s jit.RequestSpec) (bool, error) {
@@ -70,7 +103,7 @@ func (r *JITAccessRequestReconciler) validPolicy(ctx context.Context, s jit.Requ
 	if err := r.APIReader.Get(ctx, client.ObjectKey{Name: s.PolicyRef.Name}, &p); err != nil {
 		return false, client.IgnoreNotFound(err)
 	}
-	return p.DeletionTimestamp == nil && p.UID == s.PolicyRef.UID && p.Generation == s.PolicyRef.Generation &&
+	return s.CallerUID != "" && p.DeletionTimestamp == nil && p.UID == s.PolicyRef.UID && p.Generation == s.PolicyRef.Generation &&
 		s.Approval.Mode == "Manual" && s.Approval.ApprovalGatewayRef != nil && reflect.DeepEqual(p.Spec.Approval, s.Approval) &&
 		p.Spec.ExecutionServiceAccount == s.ExecutionServiceAccount && slices.Contains(p.Spec.Subjects, s.Caller), nil
 }
@@ -87,8 +120,43 @@ func (r *JITAccessRequestReconciler) notify(ctx context.Context, q *jit.JITAcces
 	if err != nil {
 		return err
 	}
-	q.Status.TelegramMessage = msg
-	return r.Status().Update(ctx, q)
+	// Retry only the Kubernetes write, never the external send. A concurrent
+	// decision or another sender's receipt must win over our stale snapshot.
+	previous := q.Status.TelegramMessage
+	current := q.DeepCopy()
+	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if current == nil {
+			current = &jit.JITAccessRequest{}
+			if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(q), current); err != nil {
+				return err
+			}
+		}
+		if current.UID != q.UID || current.DeletionTimestamp != nil || current.Status.Decision != "" ||
+			!reflect.DeepEqual(current.Status.TelegramMessage, previous) || !r.now().Before(current.Spec.ExpiresAt.Time) {
+			return nil
+		}
+		current.Status.TelegramMessage = msg
+		err := r.Status().Update(ctx, current)
+		if err != nil {
+			current = nil
+		}
+		return err
+	})
+	// A lost response can mean the write succeeded. Don't disable a prompt
+	// unless we know it isn't the recorded one.
+	if err != nil {
+		current = &jit.JITAccessRequest{}
+		if getErr := r.APIReader.Get(ctx, client.ObjectKeyFromObject(q), current); getErr != nil && !apierrors.IsNotFound(getErr) {
+			return err
+		}
+	}
+	if reflect.DeepEqual(current.Status.TelegramMessage, msg) {
+		return nil
+	}
+	if disableErr := bot.Disable(ctx, msg); disableErr != nil {
+		log.FromContext(ctx).Error(disableErr, "Cannot disable unrecorded Telegram prompt")
+	}
+	return err
 }
 
 // decide runs on the same uncached snapshot the poller authenticated. Recheck the
@@ -136,10 +204,49 @@ func (r *JITAccessRequestReconciler) finish(ctx context.Context, q *jit.JITAcces
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *JITAccessRequestReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if err := telegram.SetupWithManager(mgr, r.decide); err != nil {
+	rotated := make(chan event.GenericEvent, 64)
+	if err := telegram.SetupWithManager(mgr, r.decide, rotated); err != nil {
 		return err
 	}
+	const policyIndex, gatewayIndex = "pendingPolicy", "pendingGateway"
+	for _, field := range []string{policyIndex, gatewayIndex} {
+		err := mgr.GetFieldIndexer().IndexField(context.Background(), &jit.JITAccessRequest{}, field, func(obj client.Object) []string {
+			q := obj.(*jit.JITAccessRequest)
+			if q.Status.Decision != "" || q.DeletionTimestamp != nil {
+				return nil
+			}
+			if field == policyIndex {
+				return []string{q.Spec.PolicyRef.Name}
+			}
+			if ref := q.Spec.Approval.ApprovalGatewayRef; ref != nil {
+				return []string{ref.Name}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	dependents := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []ctrl.Request {
+		field := policyIndex
+		if _, ok := obj.(*jit.JITApprovalGateway); ok {
+			field = gatewayIndex
+		}
+		var requests jit.JITAccessRequestList
+		if err := r.List(ctx, &requests, client.InNamespace(obj.GetNamespace()), client.MatchingFields{field: obj.GetName()}); err != nil {
+			log.FromContext(ctx).Error(err, "Cannot list pending requests for dependency")
+			return nil
+		}
+		keys := make([]ctrl.Request, len(requests.Items))
+		for i := range requests.Items {
+			keys[i].NamespacedName = client.ObjectKeyFromObject(&requests.Items[i])
+		}
+		return keys
+	})
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&jit.JITAccessRequest{}).
+		Watches(&jit.JITAccessPolicy{}, dependents).
+		Watches(&jit.JITApprovalGateway{}, dependents).
+		WatchesRawSource(source.Channel(rotated, &handler.EnqueueRequestForObject{})).
 		Complete(r)
 }

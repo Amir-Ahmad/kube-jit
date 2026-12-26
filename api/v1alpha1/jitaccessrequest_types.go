@@ -1,6 +1,7 @@
 package v1alpha1
 
 import (
+	authenticationv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -15,7 +16,10 @@ type PolicyRef struct {
 
 // RequestSpec records the operation without storing credentials or request bodies.
 type RequestSpec struct {
-	Caller                  ServiceAccount `json:"caller"`
+	Caller ServiceAccount `json:"caller"`
+	// CallerUID is the authenticated ServiceAccount UID from TokenReview.
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:MinLength=1
 	CallerUID               types.UID      `json:"callerUID"`
 	PolicyRef               PolicyRef      `json:"policyRef"`
 	ExecutionServiceAccount ServiceAccount `json:"executionServiceAccount"`
@@ -28,6 +32,14 @@ type RequestSpec struct {
 	RequestSHA256 string `json:"requestSHA256"`
 	// ExpiresAt is the deadline for a decision, not the end of a timed grant.
 	ExpiresAt metav1.Time `json:"expiresAt"`
+}
+
+// MatchesCaller checks the identity binding of a one-time or timed approval.
+// Consumers must pass the current TokenReview result, not the request creator's identity.
+func (s *RequestSpec) MatchesCaller(review authenticationv1.TokenReviewStatus) bool {
+	return review.Authenticated && review.Error == "" && s.CallerUID != "" &&
+		string(s.CallerUID) == review.User.UID &&
+		review.User.Username == "system:serviceaccount:"+s.Caller.Namespace+":"+s.Caller.Name
 }
 
 // TelegramMessage binds callbacks to the prompt sent for this request.

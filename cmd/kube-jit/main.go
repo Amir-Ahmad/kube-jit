@@ -6,6 +6,7 @@ import (
 	"flag"
 	"log/slog"
 	"os"
+	"time"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -20,15 +21,19 @@ import (
 
 func main() {
 	ns := flag.String("namespace", os.Getenv("POD_NAMESPACE"), "trusted proxy namespace (defaults to POD_NAMESPACE)")
+	retention := flag.Duration("request-retention", 0, "time to keep completed requests after the decision or grant ends (0 disables cleanup)")
 	flag.Parse()
 	ctrl.SetLogger(logr.FromSlogHandler(slog.Default().Handler()))
-	if err := run(ctrl.SetupSignalHandler(), *ns); err != nil {
+	if err := run(ctrl.SetupSignalHandler(), *ns, *retention); err != nil {
 		slog.Error("kube-jit stopped", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, namespace string) error {
+func run(ctx context.Context, namespace string, retention time.Duration) error {
+	if retention < 0 {
+		return errors.New("--request-retention must be non-negative")
+	}
 	if namespace == "" {
 		return errors.New("set --namespace or POD_NAMESPACE")
 	}
@@ -58,6 +63,7 @@ func run(ctx context.Context, namespace string) error {
 		Client:    mgr.GetClient(),
 		APIReader: mgr.GetAPIReader(),
 		Scheme:    mgr.GetScheme(),
+		Retention: retention,
 	}).SetupWithManager(mgr); err != nil {
 		return err
 	}

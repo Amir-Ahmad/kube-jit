@@ -42,7 +42,7 @@ func fixture(t *testing.T) (*poller, *Bot, client.ObjectKey) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &poller{cache: c, apiReader: c}, b, client.ObjectKeyFromObject(q)
+	return newPoller(c, c, nil, nil), b, client.ObjectKeyFromObject(q)
 }
 
 func TestDispatch(t *testing.T) {
@@ -93,9 +93,10 @@ func TestRetryUntilDecisionRecorded(t *testing.T) {
 	})
 	conflict := errors.New("conflict")
 	p.handle = func(context.Context, *jit.JITAccessRequest, Decision) (bool, error) { return false, conflict }
-	offset, err := p.pollBot(t.Context(), b, keys, 8)
-	if !errors.Is(err, conflict) || offset != 8 || answered != 0 {
-		t.Fatalf("offset=%d answered=%d err=%v", offset, answered, err)
+	s := &botState{offset: 8, namespace: key.Namespace}
+	err := p.pollBot(t.Context(), b, keys, s)
+	if !errors.Is(err, conflict) || s.offset != 8 || answered != 0 {
+		t.Fatalf("offset=%d answered=%d err=%v", s.offset, answered, err)
 	}
 	p.handle = func(_ context.Context, q *jit.JITAccessRequest, d Decision) (bool, error) {
 		if q.UID != "uid" || d != (Decision{Action: "ApprovedTimed", ApproverID: 44, Minutes: 15}) {
@@ -103,8 +104,8 @@ func TestRetryUntilDecisionRecorded(t *testing.T) {
 		}
 		return true, nil
 	}
-	offset, err = p.pollBot(t.Context(), b, keys, offset)
-	if err != nil || offset != 9 || answered != 1 {
-		t.Fatalf("offset=%d answered=%d err=%v", offset, answered, err)
+	err = p.pollBot(t.Context(), b, keys, s)
+	if err != nil || s.offset != 9 || answered != 1 {
+		t.Fatalf("offset=%d answered=%d err=%v", s.offset, answered, err)
 	}
 }
