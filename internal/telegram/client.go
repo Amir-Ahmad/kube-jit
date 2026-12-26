@@ -20,6 +20,7 @@ import (
 )
 
 const providerName = "telegram"
+const longPoll = 30 * time.Second
 
 // The kind test image overrides this at link time, never from gateway input.
 var apiURL = "https://api.telegram.org"
@@ -100,7 +101,13 @@ func (b *Bot) call(ctx context.Context, method string, payload, result any) erro
 		return errors.New("invalid Telegram request")
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := b.http.Do(req)
+	httpClient := b.http
+	if method == "getUpdates" {
+		pollClient := *b.http
+		pollClient.Timeout += longPoll
+		httpClient = &pollClient
+	}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("Telegram %s failed", method)
 	}
@@ -189,7 +196,7 @@ func (b *Bot) Disable(ctx context.Context, msg *jit.PromptReceipt) error {
 
 func (b *Bot) updates(ctx context.Context, offset int64) ([]update, error) {
 	var updates []update
-	err := b.call(ctx, "getUpdates", map[string]any{"offset": offset, "allowed_updates": []string{"callback_query"}}, &updates)
+	err := b.call(ctx, "getUpdates", map[string]any{"offset": offset, "timeout": int(longPoll.Seconds()), "allowed_updates": []string{"callback_query"}}, &updates)
 	return updates, err
 }
 

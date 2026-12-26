@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"k8s.io/apimachinery/pkg/util/wait"
+	toolscache "k8s.io/client-go/tools/cache"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -34,6 +36,7 @@ type poller struct {
 
 	gateways map[client.ObjectKey]cachedGateway
 	bots     map[int64]*botState
+	wake     chan struct{}
 	slots    chan struct{}
 	workers  sync.WaitGroup
 }
@@ -47,6 +50,9 @@ type cachedGateway struct {
 // Only one worker owns a bot's offset and retry state at a time.
 type botState struct {
 	running   atomic.Bool
+	cancel    context.CancelFunc
+	token     string
+	backoff   time.Duration
 	namespace string
 	offset    int64
 	attempts  map[int64]int
@@ -58,6 +64,7 @@ func newPoller(cache, apiReader client.Reader, handle approval.DecisionHandler, 
 		gateways: make(map[client.ObjectKey]cachedGateway),
 		bots:     make(map[int64]*botState),
 		slots:    make(chan struct{}, maxPolls),
+		wake:     make(chan struct{}, 1),
 	}
 }
 
@@ -66,7 +73,22 @@ func SetupWithManager(mgr ctrl.Manager, handle approval.DecisionHandler, rotated
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &jit.JITAccessRequest{}, pendingIndex, pendingPrompt); err != nil {
 		return err
 	}
-	return mgr.Add(newPoller(mgr.GetCache(), mgr.GetAPIReader(), handle, rotated))
+	p := newPoller(mgr.GetCache(), mgr.GetAPIReader(), handle, rotated)
+	for _, obj := range []client.Object{&jit.JITAccessRequest{}, &jit.JITApprovalGateway{}} {
+		informer, err := mgr.GetCache().GetInformer(context.Background(), obj)
+		if err != nil {
+			return err
+		}
+		_, err = informer.AddEventHandler(toolscache.ResourceEventHandlerFuncs{
+			AddFunc:    func(any) { p.signal() },
+			UpdateFunc: func(any, any) { p.signal() },
+			DeleteFunc: func(any) { p.signal() },
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return mgr.Add(p)
 }
 
 func isPending(q *jit.JITAccessRequest) bool {
@@ -84,20 +106,40 @@ func pendingPrompt(o client.Object) []string {
 
 func (*poller) NeedLeaderElection() bool { return true }
 
+// Coalesce events: each pass reads the latest indexed state.
+func (p *poller) signal() {
+	select {
+	case p.wake <- struct{}{}:
+	default:
+	}
+}
+
 func (p *poller) Start(ctx context.Context) error {
-	tick := time.NewTicker(2 * time.Second)
-	defer tick.Stop()
 	defer p.workers.Wait()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-tick.C:
-			if err := p.pollOnce(ctx); err != nil {
-				log.FromContext(ctx).Error(err, "Cannot list pending prompts")
+	for ctx.Err() == nil {
+		var refresh <-chan time.Time
+		if err := p.pollOnce(ctx); err != nil {
+			log.FromContext(ctx).Error(err, "Cannot list pending prompts")
+			refresh = time.After(time.Second)
+		} else {
+			// Secrets aren't watched. Only active gateways need a refresh timer.
+			var next time.Time
+			for _, g := range p.gateways {
+				if next.IsZero() || g.refreshAt.Before(next) {
+					next = g.refreshAt
+				}
+			}
+			if !next.IsZero() {
+				refresh = time.After(time.Until(next))
 			}
 		}
+		select {
+		case <-ctx.Done():
+		case <-p.wake:
+		case <-refresh:
+		}
 	}
+	return nil
 }
 
 // Polling credentials are short-lived and only kept for active gateways. Don't
@@ -116,7 +158,11 @@ func (p *poller) gateway(ctx context.Context, key client.ObjectKey) (*Bot, bool,
 		return nil, false, nil
 	}
 	b, err := NewBot(ctx, p.apiReader, &g)
-	p.gateways[key] = cachedGateway{version: g.ResourceVersion, refreshAt: time.Now().Add(credentialTTL), bot: b}
+	ttl := credentialTTL
+	if err != nil {
+		ttl = 2 * time.Second
+	}
+	p.gateways[key] = cachedGateway{version: g.ResourceVersion, refreshAt: time.Now().Add(ttl), bot: b}
 	return b, true, err
 }
 
@@ -163,22 +209,51 @@ func (p *poller) pollOnce(ctx context.Context) error {
 			p.bots[b.id] = &botState{namespace: key.Namespace}
 		}
 	}
-	maps.DeleteFunc(p.bots, func(id int64, s *botState) bool { return bots[id] == nil && !s.running.Load() })
+	for id, s := range p.bots {
+		if b := bots[id]; b == nil || b.token != s.token {
+			if s.cancel != nil {
+				s.cancel()
+			}
+			if b == nil && !s.running.Load() {
+				delete(p.bots, id)
+			}
+		}
+	}
 	for id, b := range bots {
 		s := p.bots[id]
 		if !s.running.CompareAndSwap(false, true) {
 			continue
 		}
+		pollCtx, cancel := context.WithCancel(ctx)
+		s.cancel, s.token = cancel, b.token
 		p.workers.Go(func() {
+			defer p.signal()
 			defer s.running.Store(false)
+			defer cancel()
 			select {
 			case p.slots <- struct{}{}:
-				defer func() { <-p.slots }()
-			case <-ctx.Done():
+			case <-pollCtx.Done():
 				return
 			}
-			if err := p.pollBot(ctx, b, keys, s); err != nil {
-				log.FromContext(ctx).Error(err, "Cannot process Telegram updates", "botID", id)
+			// Cancel an idle poll when the last request resolves, but let a
+			// received batch finish answering callbacks under the manager context.
+			updates, err := b.updates(pollCtx, s.offset)
+			<-p.slots
+			if err == nil {
+				err = p.process(ctx, b, keys, s, updates)
+			}
+			if err == nil {
+				s.backoff = 0
+				return
+			}
+			if pollCtx.Err() != nil {
+				return
+			}
+			log.FromContext(ctx).Error(err, "Cannot process Telegram updates", "botID", id)
+			s.backoff = min(max(2*s.backoff, 500*time.Millisecond), 15*time.Second)
+			select {
+			case <-pollCtx.Done():
+			case <-time.After(wait.Jitter(s.backoff, 0.2)):
 			}
 		})
 	}
@@ -190,11 +265,7 @@ var errNotReady = errors.New("Telegram prompt not yet recorded")
 // Hold Telegram's acknowledgement at the first retryable update, but continue
 // processing other requests in this batch. Completed updates behind the gap
 // are skipped on replay. Telegram retains unacknowledged work across restarts.
-func (p *poller) pollBot(ctx context.Context, b *Bot, keys map[string]client.ObjectKey, s *botState) error {
-	updates, err := b.updates(ctx, s.offset)
-	if err != nil {
-		return err
-	}
+func (p *poller) process(ctx context.Context, b *Bot, keys map[string]client.ObjectKey, s *botState, updates []update) error {
 	if s.attempts == nil {
 		s.attempts = make(map[int64]int)
 	}

@@ -140,6 +140,9 @@ func setupProxy(mgr manager.Manager, namespace string) error {
 	if err != nil {
 		return err
 	}
+	if err := handler.WatchDecisions(mgr.GetCache()); err != nil {
+		return err
+	}
 	listener, err := tls.Listen("tcp", ":8443", &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: watcher.GetCertificate})
 	if err != nil {
 		return err

@@ -186,6 +186,36 @@ func TestManualRecheck(t *testing.T) {
 	}
 }
 
+func TestDecisionWakeup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := setup(t, "Manual")
+		q := &jit.JITAccessRequest{ObjectMeta: metav1.ObjectMeta{Name: "pending", Namespace: "proxy", UID: "original"}}
+		require.NoError(t, f.Client.Create(t.Context(), q))
+		start := time.Now()
+		done := make(chan error, 1)
+		go func() {
+			current, err := f.h.waitDecision(t.Context(), q.DeepCopy(), start.Add(time.Minute))
+			if err == nil && current.Status.Decision != "Denied" {
+				err = errors.New("accepted stale event without live decision")
+			}
+			done <- err
+		}()
+		synctest.Wait()
+		event := q.DeepCopy()
+		event.Status.Decision = "ApprovedOnce"
+		f.h.notify(event)
+		synctest.Wait()
+		require.Empty(t, done)
+		q.Status.Decision = "Denied"
+		require.NoError(t, f.Client.Update(t.Context(), q))
+		f.h.notify(q)
+		require.NoError(t, <-done)
+		require.Equal(t, start, time.Now())
+		_, waiting := f.h.waiters.Load(q.UID)
+		require.False(t, waiting)
+	})
+}
+
 func TestManualApprovalDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := setup(t, "Manual")

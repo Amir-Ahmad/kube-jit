@@ -10,8 +10,9 @@ import (
 	authn "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/apiserver/pkg/endpoints/request"
+	toolscache "k8s.io/client-go/tools/cache"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	jit "github.com/Amir-Ahmad/kube-jit/api/v1alpha1"
@@ -53,14 +54,7 @@ func (h *Handler) approve(r *http.Request, info *request.RequestInfo, review aut
 	}
 	// A one-time decision can only resume the originating in-memory request.
 	// Never look one up by digest, even for an identical concurrent operation.
-	var current jit.JITAccessRequest
-	err := wait.PollUntilContextTimeout(ctx, time.Second, time.Until(deadline), true, func(ctx context.Context) (bool, error) {
-		current = jit.JITAccessRequest{}
-		if err := h.reader.Get(ctx, client.ObjectKeyFromObject(q), &current); err != nil {
-			return false, err
-		}
-		return current.UID != q.UID || current.DeletionTimestamp != nil || current.Status.Decision != "", nil
-	})
+	current, err := h.waitDecision(ctx, q, deadline)
 	if err != nil {
 		return false, err
 	}
@@ -81,6 +75,65 @@ func (h *Handler) approve(r *http.Request, info *request.RequestInfo, review aut
 	}
 	ok, err := h.allowed(ctx, p.Spec.ExecutionServiceAccount, info)
 	return ok && time.Now().Before(deadline) && (current.Status.Decision == "ApprovedOnce" || timed(&current)), err
+}
+
+// WatchDecisions shares the manager's watch across all pending HTTP requests.
+// Events only wake waiters; authorization always uses an uncached read.
+func (h *Handler) WatchDecisions(c cache.Cache) error {
+	informer, err := c.GetInformer(context.Background(), &jit.JITAccessRequest{})
+	if err != nil {
+		return err
+	}
+	_, err = informer.AddEventHandler(toolscache.ResourceEventHandlerFuncs{
+		AddFunc: h.notify,
+		UpdateFunc: func(old, next any) {
+			if old.(*jit.JITAccessRequest).UID != next.(*jit.JITAccessRequest).UID {
+				h.notify(old)
+			}
+			h.notify(next)
+		},
+		DeleteFunc: h.notify,
+	})
+	return err
+}
+
+func (h *Handler) notify(obj any) {
+	if tombstone, ok := obj.(toolscache.DeletedFinalStateUnknown); ok {
+		obj = tombstone.Obj
+	}
+	q, ok := obj.(*jit.JITAccessRequest)
+	if !ok {
+		return
+	}
+	if ch, ok := h.waiters.Load(q.UID); ok {
+		select {
+		case ch.(chan struct{}) <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (h *Handler) waitDecision(ctx context.Context, q *jit.JITAccessRequest, deadline time.Time) (jit.JITAccessRequest, error) {
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	// Subscribe before reading to cover decisions racing Create or the first Get.
+	wake := make(chan struct{}, 1)
+	h.waiters.Store(q.UID, wake)
+	defer h.waiters.Delete(q.UID)
+	for {
+		var current jit.JITAccessRequest
+		if err := h.reader.Get(ctx, client.ObjectKeyFromObject(q), &current); err != nil {
+			return current, err
+		}
+		if current.UID != q.UID || current.DeletionTimestamp != nil || current.Status.Decision != "" {
+			return current, nil
+		}
+		select {
+		case <-ctx.Done():
+			return current, ctx.Err()
+		case <-wake:
+		}
+	}
 }
 
 func timed(q *jit.JITAccessRequest) bool {

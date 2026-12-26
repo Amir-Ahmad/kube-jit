@@ -46,6 +46,14 @@ func fixture(t *testing.T) (*poller, *Bot, client.ObjectKey) {
 	return newPoller(c, c, nil, nil), b, client.ObjectKeyFromObject(q)
 }
 
+func (p *poller) pollBot(ctx context.Context, b *Bot, keys map[string]client.ObjectKey, s *botState) error {
+	updates, err := b.updates(ctx, s.offset)
+	if err != nil {
+		return err
+	}
+	return p.process(ctx, b, keys, s, updates)
+}
+
 func TestDispatch(t *testing.T) {
 	for _, tc := range []struct {
 		name, data, want    string

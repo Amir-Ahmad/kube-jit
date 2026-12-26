@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"time"
 )
 
 type prompt struct {
@@ -26,6 +27,7 @@ type update struct {
 }
 
 type bot struct {
+	changed  chan struct{}
 	prompts  []prompt
 	queue    []update
 	next     int
@@ -43,7 +45,7 @@ func main() {
 		key := r.PathValue("bot")
 		b := bots[key]
 		if b == nil {
-			b = &bot{answers: map[string]string{}}
+			b = &bot{changed: make(chan struct{}), answers: map[string]string{}}
 			bots[key] = b
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -66,12 +68,22 @@ func main() {
 			b.prompts = append(b.prompts, p)
 			result = map[string]any{"message_id": len(b.prompts), "chat": map[string]int64{"id": p.Chat}}
 		case "getUpdates":
-			var in struct{ Offset int }
+			var in struct{ Offset, Timeout int }
 			if dec.Decode(&in) != nil {
 				w.WriteHeader(400)
 				return
 			}
 			b.queue = slices.DeleteFunc(b.queue, func(u update) bool { return u.ID < in.Offset })
+			if len(b.queue) == 0 && in.Timeout > 0 {
+				changed := b.changed
+				mu.Unlock()
+				select {
+				case <-changed:
+				case <-r.Context().Done():
+				case <-time.After(time.Duration(in.Timeout) * time.Second):
+				}
+				mu.Lock()
+			}
 			result = b.queue
 		case "answerCallbackQuery":
 			var a struct {
@@ -98,6 +110,7 @@ func main() {
 			enc.Encode(map[string]any{"sent": len(b.prompts), "answers": b.answers, "failures": b.failures})
 			return
 		case "reset":
+			close(b.changed)
 			delete(bots, key)
 		case "click":
 			// Queue all clicks in a single poll, using only buttons actually sent by the controller.
@@ -131,6 +144,8 @@ func main() {
 				b.next++
 				b.queue = append(b.queue, update{b.next, map[string]any{"id": c.ID, "data": c.Data, "from": map[string]int64{"id": c.User}, "message": map[string]any{"message_id": c.Message, "chat": map[string]int64{"id": p.Chat}}}})
 			}
+			close(b.changed)
+			b.changed = make(chan struct{})
 		default:
 			http.Error(w, fmt.Sprintf("unknown method %s", r.PathValue("method")), 404)
 			return

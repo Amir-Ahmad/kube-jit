@@ -12,6 +12,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	authn "k8s.io/api/authentication/v1"
@@ -31,6 +32,7 @@ const audience = "k8s-jit-proxy"
 var resolver = request.RequestInfoFactory{APIPrefixes: sets.NewString("api", "apis"), GrouplessAPIPrefixes: sets.NewString("api")}
 
 type Handler struct {
+	waiters   sync.Map      // request UID -> buffered wakeup channel
 	reader    client.Reader // Direct reads: policy revocations must not wait for cache sync.
 	writer    client.Writer
 	namespace string

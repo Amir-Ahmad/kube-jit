@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -179,6 +180,45 @@ func TestPollingCredentialsRefreshAndRotation(t *testing.T) {
 	require.Equal(t, key, client.ObjectKeyFromObject((<-rotated).Object))
 	require.NotNil(t, p.bots[456])
 	require.Nil(t, p.bots[123])
+}
+
+func TestLongPollLifecycle(t *testing.T) {
+	p, _, key := fixture(t)
+	c := p.cache.(client.Client)
+	var q jit.JITAccessRequest
+	require.NoError(t, c.Get(t.Context(), key, &q))
+	old := http.DefaultTransport
+	defer func() { http.DefaultTransport = old }()
+	started := make(chan int, 1)
+	stopped := make(chan struct{}, 1)
+	http.DefaultTransport = transport(func(req *http.Request) (*http.Response, error) {
+		var payload struct{ Timeout int }
+		if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+			return nil, err
+		}
+		started <- payload.Timeout
+		<-req.Context().Done()
+		stopped <- struct{}{}
+		return nil, req.Context().Err()
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- p.Start(ctx) }()
+	defer func() { cancel(); require.NoError(t, <-done) }()
+	select {
+	case timeout := <-started:
+		require.Equal(t, 30, timeout)
+	case <-time.After(time.Second):
+		t.Fatal("no initial long poll")
+	}
+	q.Status.Decision = "Denied"
+	require.NoError(t, c.Status().Update(ctx, &q))
+	p.signal()
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("poll not canceled after final decision")
+	}
 }
 
 func TestIndependentBotsPollConcurrently(t *testing.T) {
