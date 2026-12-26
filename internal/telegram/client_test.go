@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -33,27 +34,53 @@ func TestSend(t *testing.T) {
 			t.Fatal("unexpected Telegram method")
 		}
 		var body struct {
-			Text   string `json:"text"`
-			Markup struct {
+			Text      string `json:"text"`
+			ParseMode string `json:"parse_mode"`
+			Markup    struct {
 				Rows [][]button `json:"inline_keyboard"`
 			} `json:"reply_markup"`
 		}
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(body.Text, "ENTIRE policy") || !strings.Contains(body.Text, "/pods/demo") || len(body.Markup.Rows) != 2 || body.Markup.Rows[1][0].Data != "uid:15" {
-			t.Fatalf("bad prompt: %+v", body)
-		}
+		require.Equal(t, "HTML", body.ParseMode)
+		require.True(t, strings.HasPrefix(body.Text, "🗑️ <b>DELETE</b> <code>pods/demo</code>\nNamespace: <code>work</code>"))
+		require.Contains(t, body.Text, "<b>Run as:</b> <code>jit/edit</code>")
+		require.NotContains(t, body.Text, "SHA256")
+		require.Contains(t, body.Text, `⏳ Expires <tg-time unix="1700000000" format="r">at 22:13:20 UTC</tg-time>`)
+		require.Len(t, body.Markup.Rows, 2)
+		require.Contains(t, body.Markup.Rows[1][0].Text, "Approve entire policy · 15 min")
+		require.Equal(t, "uid:15", body.Markup.Rows[1][0].Data)
 		return reply(`{"message_id":5,"chat":{"id":-1}}`)
 	})
 	q := &jit.JITAccessRequest{}
 	q.UID = "uid"
+	q.Spec.ExpiresAt.Time = time.Unix(1700000000, 0)
+	q.Spec.ExecutionServiceAccount = jit.ServiceAccount{Namespace: "jit", Name: "edit"}
+	q.Spec.Method = "DELETE"
+	q.Spec.Verb = "delete"
+	q.Spec.RequestSHA256 = strings.Repeat("a", 64)
 	q.Spec.Path = "/api/v1/namespaces/work/pods/demo"
 	q.Spec.Approval.AllowedMinutes = []int32{15}
 	msg, err := b.Send(t.Context(), q)
 	if err != nil || !b.Matches(msg) || *msg != (jit.PromptReceipt{Provider: "telegram", AccountID: "123", DestinationID: "-1", MessageID: "5"}) {
 		t.Fatalf("message=%+v err=%v", msg, err)
 	}
+}
+
+func TestPromptText(t *testing.T) {
+	q := &jit.JITAccessRequest{}
+	q.Spec.Method = "PATCH"
+	q.Spec.Verb = "patch"
+	q.Spec.Path = "/apis/apps/v1/namespaces/work/deployments/demo/scale"
+	text := promptText(q)
+	require.Contains(t, text, "<code>deployments.apps/demo/scale</code>")
+	require.NotContains(t, text, "Timed approval")
+
+	q.Spec.Path = "/other/<b>&\nFake"
+	text = promptText(q)
+	require.Contains(t, text, `<code>/other/&lt;b&gt;&amp;\nFake</code>`)
+	require.NotContains(t, text, q.Spec.Path)
 }
 
 func TestDisableOnlyOwnPrompt(t *testing.T) {

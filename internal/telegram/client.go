@@ -6,14 +6,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/apiserver/pkg/endpoints/request"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	jit "github.com/Amir-Ahmad/kube-jit/api/v1alpha1"
@@ -153,23 +157,60 @@ type update struct {
 	Callback callback `json:"callback_query"`
 }
 
+// Escape both Telegram HTML and control characters in request-derived text.
+func promptValue(v string) string {
+	quoted := strconv.Quote(v)
+	return html.EscapeString(quoted[1 : len(quoted)-1])
+}
+
+func target(s jit.RequestSpec) string {
+	resolver := request.RequestInfoFactory{APIPrefixes: sets.NewString("api", "apis"), GrouplessAPIPrefixes: sets.NewString("api")}
+	info, err := resolver.NewRequestInfo(&http.Request{Method: s.Method, URL: &url.URL{Path: s.Path}})
+	if err != nil || !info.IsResourceRequest || len(info.Parts) > 3 {
+		return "<code>" + promptValue(s.Path) + "</code>"
+	}
+	resource := info.Resource
+	if info.APIGroup != "" {
+		resource += "." + info.APIGroup
+	}
+	if info.Name != "" {
+		resource += "/" + info.Name
+	}
+	if info.Subresource != "" {
+		resource += "/" + info.Subresource
+	}
+	result := "<code>" + promptValue(resource) + "</code>"
+	if info.Namespace != "" && info.Resource != "namespaces" {
+		result += "\nNamespace: <code>" + promptValue(info.Namespace) + "</code>"
+	}
+	return result
+}
+
+func promptText(q *jit.JITAccessRequest) string {
+	s := q.Spec
+	icon := "🔐"
+	if s.Verb == "delete" || s.Verb == "deletecollection" {
+		icon = "🗑️"
+	}
+	return fmt.Sprintf("%s <b>%s</b> %s\n\n<b>Caller:</b> <code>%s/%s</code>\n<b>Policy:</b> <code>%s</code>\n<b>Run as:</b> <code>%s/%s</code>\n\n⏳ Expires <tg-time unix=\"%d\" format=\"r\">at %s UTC</tg-time>",
+		icon, promptValue(strings.ToUpper(s.Verb)), target(s), promptValue(s.Caller.Namespace), promptValue(s.Caller.Name),
+		promptValue(s.PolicyRef.Name), promptValue(s.ExecutionServiceAccount.Namespace), promptValue(s.ExecutionServiceAccount.Name),
+		s.ExpiresAt.Unix(), s.ExpiresAt.UTC().Format(time.TimeOnly))
+}
+
 // Send posts the approval prompt and returns its receipt for request status.
 func (b *Bot) Send(ctx context.Context, q *jit.JITAccessRequest) (*jit.PromptReceipt, error) {
-	s := q.Spec
-	text := fmt.Sprintf("Kubernetes access request %s\nCaller: %s/%s\nPolicy: %s (generation %d)\nRun as: %s/%s\nOperation: %q %q %q\nRequest SHA256: %s\nDecide before: %s UTC\nApprove once authorizes only this exact request.",
-		q.Name, s.Caller.Namespace, s.Caller.Name, s.PolicyRef.Name, s.PolicyRef.Generation, s.ExecutionServiceAccount.Namespace, s.ExecutionServiceAccount.Name,
-		s.Verb, s.Method, s.Path, s.RequestSHA256, s.ExpiresAt.UTC().Format(time.DateTime))
-	prefix := string(q.UID) + ":"
-	rows := [][]button{{{"Approve once", prefix + "once"}, {"Deny", prefix + "deny"}}}
-	if len(s.Approval.AllowedMinutes) > 0 {
-		text += "\nTimed approval grants the ENTIRE policy: every operation allowed by the execution ServiceAccount's RBAC."
-		for _, m := range s.Approval.AllowedMinutes {
-			rows = append(rows, []button{{fmt.Sprintf("Approve entire policy for %d min", m), prefix + fmt.Sprint(m)}})
-		}
+	return b.sendPrompt(ctx, promptText(q), string(q.UID)+":", q.Spec.Approval.AllowedMinutes)
+}
+
+func (b *Bot) sendPrompt(ctx context.Context, text, prefix string, minutes []int32) (*jit.PromptReceipt, error) {
+	rows := [][]button{{{"✅ Approve once", prefix + "once"}, {"❌ Deny", prefix + "deny"}}}
+	for _, m := range minutes {
+		rows = append(rows, []button{{fmt.Sprintf("⏱️ Approve entire policy · %d min", m), prefix + fmt.Sprint(m)}})
 	}
 	var msg message
 	err := b.call(ctx, "sendMessage", map[string]any{
-		"chat_id": b.config.ChatID, "text": text, "reply_markup": map[string]any{"inline_keyboard": rows},
+		"chat_id": b.config.ChatID, "text": text, "parse_mode": "HTML", "reply_markup": map[string]any{"inline_keyboard": rows},
 		"link_preview_options": map[string]bool{"is_disabled": true},
 	}, &msg)
 	if err != nil {
