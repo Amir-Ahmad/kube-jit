@@ -32,7 +32,7 @@ The approval notification should clearly communicate the requested operation and
 - JITApprovalGateway: Config for the provider, telegram initially.
 
 ## Out of scope
-- Streaming operations (exec, attach, port-forward, watch, following logs).
+- Streaming operations other than watch (exec, attach, port-forward, following logs).
 - Custom authorisation engines beyond Kubernetes RBAC.
 
 ## Stack:

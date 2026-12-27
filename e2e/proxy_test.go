@@ -51,7 +51,7 @@ func newProxy(t *testing.T) *proxyFixture {
 	f.caller = f.account(t, "caller")
 	f.execution = f.account(t, "editor")
 	f.impersonation = f.role(t, "proxy", proxyNS, "kube-jit", rbac.PolicyRule{APIGroups: []string{""}, Resources: []string{"serviceaccounts"}, ResourceNames: []string{f.execution.Name}, Verbs: []string{"get", "impersonate"}})
-	f.access = f.role(t, "editor", ns.Name, f.execution.Name, rbac.PolicyRule{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"create", "get", "list", "patch", "update", "delete"}})
+	f.access = f.role(t, "editor", ns.Name, f.execution.Name, rbac.PolicyRule{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"create", "get", "list", "watch", "patch", "update", "delete"}})
 	f.bearer = f.token(t, proxyAudience)
 	f.connect(t)
 	return f
@@ -208,6 +208,9 @@ func TestProxyCRUD(t *testing.T) {
 	path := f.maps + "/demo"
 	f.call(t, "POST", f.maps, create, 201)
 	f.call(t, "POST", f.maps, create, 409)
+	events := f.call(t, "GET", f.maps+"?watch=true&resourceVersion=0&timeoutSeconds=2", "", 200)
+	require.Contains(t, string(events), `"ADDED"`)
+	require.Contains(t, string(events), `"demo"`)
 	var cm corev1.ConfigMap
 	require.NoError(t, json.Unmarshal(f.call(t, "GET", path, "", 200), &cm))
 	require.Equal(t, "created", cm.Data["value"])
@@ -236,7 +239,7 @@ func TestProxyUnsupported(t *testing.T) {
 	f.policy(t, f.execution, jit.Approval{Mode: "Auto"})
 	const pod = "/api/v1/namespaces/default/pods/demo/"
 	for _, path := range []string{
-		f.maps + "?watch=true", "/api/v1/watch/pods", pod + "log?follow=true",
+		pod + "log?follow=true",
 		pod + "exec", pod + "attach", pod + "portforward", "/api/v1/namespaces/default/services/demo/proxy",
 	} {
 		f.call(t, "GET", path, "", 400)

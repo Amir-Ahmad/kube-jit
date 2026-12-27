@@ -32,6 +32,7 @@ type fixture struct {
 	sar       authz.SubjectAccessReviewStatus
 	reviews   []authz.SubjectAccessReviewSpec
 	decide    func(*jit.JITAccessRequest)
+	onForward func(*http.Request)
 	forwarded int
 	fail      bool
 }
@@ -60,6 +61,9 @@ func (f *fixture) Create(ctx context.Context, obj client.Object, opts ...client.
 
 func (f *fixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	f.forwarded++
+	if f.onForward != nil {
+		f.onForward(r)
+	}
 	require.Equal(f.t, "api.test", r.URL.Host)
 	require.Equal(f.t, "Bearer proxy-token", r.Header.Get("Authorization"))
 	require.Equal(f.t, []string{"system:serviceaccount:exec:editor"}, r.Header.Values("Impersonate-User"))
@@ -147,9 +151,47 @@ func TestFailClosed(t *testing.T) {
 	}
 }
 
+func TestWatch(t *testing.T) {
+	for _, decision := range []string{"Auto", "ApprovedOnce", "ApprovedTimed"} {
+		t.Run(decision, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				mode := "Manual"
+				if decision == "Auto" {
+					mode = "Auto"
+				}
+				f := setup(t, mode)
+				f.decide = func(q *jit.JITAccessRequest) {
+					require.Equal(t, "watch", q.Spec.Verb)
+					q.Status.Decision = decision
+					if decision == "ApprovedTimed" {
+						until := metav1.NewTime(time.Now().Add(time.Minute))
+						q.Status.ValidUntil = &until
+					}
+				}
+				const uri = "/api/v1/pods?watch=true&timeoutSeconds=600&resourceVersion=42"
+				f.onForward = func(r *http.Request) {
+					require.Equal(t, uri, r.URL.RequestURI())
+					time.Sleep(6 * time.Minute)
+					require.NoError(t, r.Context().Err())
+				}
+				f.call("GET", uri, 202)
+				require.Equal(t, "watch", f.reviews[0].ResourceAttributes.Verb)
+				f.onForward = nil
+				if mode == "Manual" {
+					f.decide = func(q *jit.JITAccessRequest) { q.Status.Decision = "Denied" }
+					f.call("GET", uri, 403)
+				} else {
+					f.call("GET", "/api/v1/watch/pods", 202)
+					require.Equal(t, "watch", f.reviews[1].ResourceAttributes.Verb)
+				}
+			})
+		})
+	}
+}
+
 func TestUnsupported(t *testing.T) {
 	f := setup(t, "Auto")
-	for _, uri := range []string{"/api/v1/pods?watch=true", "/api/v1/watch/pods", "/api/v1/namespaces/a/pods/b/exec", "/api/v1/namespaces/a/pods/b/log?follow=1", "/api/v1/../pods", "/api/v1/pods%2Fexec"} {
+	for _, uri := range []string{"/api/v1/pods?watch=true&follow=true", "/api/v1/pods/demo?watch=true", "/api/v1/namespaces/a/pods/b/exec", "/api/v1/namespaces/a/pods/b/log?follow=1", "/api/v1/../pods", "/api/v1/pods%2Fexec"} {
 		f.call("GET", uri, 400)
 	}
 	require.Empty(t, f.reviews)

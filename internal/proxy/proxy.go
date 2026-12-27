@@ -1,4 +1,4 @@
-// Package proxy mediates non-streaming Kubernetes API requests.
+// Package proxy mediates Kubernetes API requests, including watches.
 package proxy
 
 import (
@@ -57,7 +57,8 @@ func New(cfg *rest.Config, reader client.Reader, writer client.Writer, namespace
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Minute)
+	clientCtx := r.Context()
+	ctx, cancel := context.WithTimeout(clientCtx, 4*time.Minute)
 	defer cancel()
 	r = r.WithContext(ctx)
 	review, caller, err := h.authenticate(r)
@@ -131,6 +132,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}, ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
 		http.Error(w, "Kubernetes API unavailable", 502)
 	}}
+	if info.Verb == "watch" {
+		// Approval gates opening the stream, not its lifetime. Keep client
+		// cancellation but drop the ordinary request and server write deadlines.
+		r = r.WithContext(clientCtx)
+		if err := http.NewResponseController(w).SetWriteDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			http.Error(w, "cannot start watch", 500)
+			return
+		}
+		upstream.FlushInterval = -1
+	}
 	upstream.ServeHTTP(w, r)
 }
 
@@ -146,16 +157,25 @@ func operation(r *http.Request) (*request.RequestInfo, bool) {
 	if err != nil || u.IsAbs() || u.RawPath != "" || !strings.HasPrefix(u.Path, "/") || !clean || r.Header.Get("Upgrade") != "" {
 		return nil, false
 	}
-	for _, key := range []string{"watch", "follow"} {
-		for _, v := range q[key] {
+	info, err := resolver.NewRequestInfo(r)
+	if err != nil || info.Verb == "proxy" {
+		return nil, false
+	}
+	for _, v := range q["follow"] {
+		if v != "false" && v != "0" {
+			return nil, false
+		}
+	}
+	if info.Verb == "watch" {
+		if r.Method != http.MethodGet || r.ContentLength != 0 {
+			return nil, false
+		}
+	} else {
+		for _, v := range q["watch"] {
 			if v != "false" && v != "0" {
 				return nil, false
 			}
 		}
-	}
-	info, err := resolver.NewRequestInfo(r)
-	if err != nil || info.Verb == "watch" || info.Verb == "proxy" {
-		return nil, false
 	}
 	switch info.Subresource {
 	case "exec", "attach", "portforward", "proxy":
