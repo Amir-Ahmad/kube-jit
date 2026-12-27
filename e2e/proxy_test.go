@@ -85,7 +85,7 @@ func (f *proxyFixture) connect(t *testing.T) {
 	var secret corev1.Secret
 	require.NoError(t, f.Get(t.Context(), client.ObjectKey{Namespace: proxyNS, Name: "kube-jit-tls"}, &secret))
 	roots := x509.NewCertPool()
-	require.True(t, roots.AppendCertsFromPEM(secret.Data["ca.crt"]))
+	require.True(t, roots.AppendCertsFromPEM(secret.Data[corev1.TLSCertKey]))
 	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "kube-jit.kube-jit.svc"}}
 	f.http = &http.Client{Transport: transport, Timeout: 150 * time.Second}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)

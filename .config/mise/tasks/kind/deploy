@@ -6,17 +6,16 @@ set -euo pipefail
 source .config/mise/kind.sh
 
 k apply -f config/service.yaml
-if [[ -z $(k get crd certificates.cert-manager.io --ignore-not-found -o name) ]]; then
-  k apply --server-side -f https://github.com/cert-manager/cert-manager/releases/download/v1.22.0/cert-manager.yaml
+# E2E clients trust this self-signed serving certificate directly.
+secret=$(k -n kube-jit get secret kube-jit-tls --ignore-not-found -o name)
+if [[ -z $secret ]]; then
+  tls=$(mktemp -d)
+  trap 'rm -rf "$tls"' EXIT
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 \
+    -subj '/CN=kube-jit.kube-jit.svc' -addext 'subjectAltName=DNS:kube-jit.kube-jit.svc' \
+    -keyout "$tls/tls.key" -out "$tls/tls.crt"
+  k -n kube-jit create secret tls kube-jit-tls --cert="$tls/tls.crt" --key="$tls/tls.key"
 fi
-k -n cert-manager rollout status deployment/cert-manager-webhook --timeout=120s
-# The webhook's CA bundle may still be propagating after its Pod becomes ready.
-for attempt in {1..30}; do
-  if k apply -f config/cert-manager.yaml; then break; fi
-  if (( attempt == 30 )); then exit 1; fi
-  sleep 1
-done
-k -n kube-jit wait --for=condition=Ready certificate/kube-jit-tls --timeout=120s
 
 arch=$(k get node "$cluster-control-plane" -o jsonpath='{.status.nodeInfo.architecture}')
 # Keep test binaries out of the production Docker build context.
