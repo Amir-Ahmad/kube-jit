@@ -1,32 +1,16 @@
 ## kube-jit
 
-kube-jit is a JIT proxy and controller for providing restricted access to Kubernetes API server.
+kube-jit gives workloads just-in-time access to the Kubernetes API.
 
-See [design.md](design.md).
+You can auto approve certain actions (such as reading non-sensitive resources), and require human approval otherwise.
+
+![Telegram approval request to scale the nginx-demo deployment to five replicas](docs/images/telegram-approval.png)
+
+See [how it works](docs/design.md).
 
 ## Install
 
-Apply the latest stable release, including the `kube-jit` namespace, CRDs, RBAC and controller Deployment:
-
-```sh
-kubectl apply -f https://github.com/Amir-Ahmad/kube-jit/releases/latest/download/install.yaml
-```
-
-## Local build
-
-Build the controller on the host, then package it for the [sample Deployment](config/deployment.yaml):
-
-```sh
-ARCHES=$(go env GOARCH) mise run build
-docker build -t kube-jit:dev .
-IMAGE=kube-jit:dev mise run bundle  # writes bin/install.yaml
-```
-
-## Controller configuration
-
-- `PROXY_NAMESPACE` (required): trusted proxy namespace for the controller and leader election. The sample Deployment sets it to the pod's namespace.
-- `REQUEST_RETENTION` (optional): how long to keep completed requests after the decision or grant ends. Use a non-negative Go duration such as `1h`. Defaults to `24h`. Set `0` to disable cleanup.
-- `ENABLE_EDIT_PREVIEWS` (optional, default `true`): set to `false` to disable diffs in new manual PUT and PATCH approval requests. Previews can bloat etcd over time; ensure that REQUEST_RETENTION is enabled.
+See the [installation guide](docs/install.md).
 
 ## Testing
 

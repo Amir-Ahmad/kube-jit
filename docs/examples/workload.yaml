@@ -1,0 +1,45 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: kube-jit, namespace: demo}
+data:
+  config: |
+    apiVersion: v1
+    kind: Config
+    clusters:
+      - name: proxy
+        cluster:
+          server: https://kube-jit.kube-jit.svc
+          tls-server-name: kube-jit.example.com
+    users:
+      - name: requester
+        user:
+          tokenFile: /etc/kube-jit/token
+    contexts:
+      - name: demo
+        context: {cluster: proxy, user: requester, namespace: demo}
+    current-context: demo
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: jit-test, namespace: demo}
+spec:
+  serviceAccountName: requester
+  restartPolicy: Never
+  containers:
+    - name: kubectl
+      image: registry.k8s.io/kubectl:v1.38.0
+      command: [kubectl]
+      args: [get, pods]
+      env:
+        - {name: KUBECONFIG, value: /etc/kube-jit/config}
+      volumeMounts:
+        - {name: kube-jit, mountPath: /etc/kube-jit, readOnly: true}
+  volumes:
+    - name: kube-jit
+      projected:
+        sources:
+          - configMap: {name: kube-jit}
+          - serviceAccountToken:
+              audience: k8s-jit-proxy
+              expirationSeconds: 3600
+              path: token
