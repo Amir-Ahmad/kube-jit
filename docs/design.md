@@ -1,15 +1,5 @@
 ## Overview
 
-```mermaid
-flowchart LR
-    Workload -->|Request + token| Proxy{"Proxy:<br/>matching policy?"}
-    Proxy -->|Auto or active grant| API["Kubernetes API<br/>as execution ServiceAccount"]
-    Proxy -->|Manual| Approval{"Human<br/>approval?"}
-    Approval -->|Approved| API
-    Approval -->|Denied or expired| Denied[Request denied]
-    Proxy -->|No match| Denied
-```
-
 - Workloads wanting to access the Kubernetes API server connect to the proxy instead.
 - The proxy authenticates the caller and checks `Auto` policies before `Manual` policies. Within each mode, it checks policies in alphabetical order by name.
   - The first matching policy determines whether approval is required.

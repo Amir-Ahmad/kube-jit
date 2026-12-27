@@ -6,7 +6,19 @@ You can auto approve certain actions (such as reading non-sensitive resources), 
 
 ![Telegram approval request to scale the nginx-demo deployment to five replicas](docs/images/telegram-approval.png)
 
-See [how it works](docs/design.md).
+## How it works
+
+```mermaid
+flowchart LR
+    Workload -->|Request + token| Proxy{"Proxy:<br/>matching policy?"}
+    Proxy -->|Auto or active grant| API["Kubernetes API<br/>as execution ServiceAccount"]
+    Proxy -->|Manual| Approval{"Human<br/>approval?"}
+    Approval -->|Approved| API
+    Approval -->|Denied or expired| Denied[Request denied]
+    Proxy -->|No match| Denied
+```
+
+See the [design guide](docs/design.md) for details on authentication, policies and approvals.
 
 ## Install
 
