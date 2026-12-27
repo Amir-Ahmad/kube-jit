@@ -27,11 +27,18 @@ func TestSendPreview(t *testing.T) {
 		Caller:                  jit.ServiceAccount{Namespace: "paseo", Name: "kube-jit-requester"},
 		PolicyRef:               jit.PolicyRef{Name: "paseo-edit", Generation: 1},
 		ExecutionServiceAccount: jit.ServiceAccount{Namespace: "kube-jit", Name: "kube-jit-edit"},
-		Method:                  "DELETE",
-		Verb:                    "delete",
-		Path:                    "/api/v1/namespaces/paseo/pods/paseo-manual-kn9c6",
-		RequestSHA256:           strings.Repeat("0123456789abcdef", 4),
-		ExpiresAt:               metav1.NewTime(time.Now().Add(2 * time.Minute)),
+		Method:                  "PUT",
+		Verb:                    "update",
+		Path:                    "/apis/apps/v1/namespaces/paseo/deployments/paseo-manual",
+		EditPreview: &jit.EditDiff{Changes: []jit.FieldChange{
+			{Op: "add", Path: "/metadata/annotations/example.org~1owner", After: `"platform"`},
+			{Op: "remove", Path: "/metadata/annotations/example.org~1temporary", Before: `"true"`},
+			{Op: "change", Path: "/spec/replicas", Before: "3", After: "5"},
+			{Op: "change", Path: "/spec/template/spec/containers/0/image", Before: `"paseo:v1.2"`, After: `"paseo:v1.3"`},
+			{Op: "change", Path: "/spec/template/spec/containers/0/resources/limits/memory", Before: `"512Mi"`, After: `"1Gi"`},
+		}},
+		RequestSHA256: strings.Repeat("0123456789abcdef", 4),
+		ExpiresAt:     metav1.NewTime(time.Now().Add(2 * time.Minute)),
 	}
 	q.Spec.Approval.AllowedMinutes = []int32{5}
 	// No UID separator: preview callbacks cannot identify a request.

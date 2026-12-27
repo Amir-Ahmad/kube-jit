@@ -32,6 +32,9 @@ const audience = "k8s-jit-proxy"
 var resolver = request.RequestInfoFactory{APIPrefixes: sets.NewString("api", "apis"), GrouplessAPIPrefixes: sets.NewString("api")}
 
 type Handler struct {
+	// EnableEditPreviews opts into storing field changes on manual requests.
+	EnableEditPreviews bool
+
 	waiters   sync.Map      // request UID -> buffered wakeup channel
 	reader    client.Reader // Direct reads: policy revocations must not wait for cache sync.
 	writer    client.Writer

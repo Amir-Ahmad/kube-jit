@@ -33,8 +33,9 @@ import (
 )
 
 type config struct {
-	Namespace string        `env:"PROXY_NAMESPACE,notEmpty"`
-	Retention time.Duration `env:"REQUEST_RETENTION"`
+	Namespace          string        `env:"PROXY_NAMESPACE,notEmpty"`
+	Retention          time.Duration `env:"REQUEST_RETENTION" envDefault:"24h"`
+	EnableEditPreviews bool          `env:"ENABLE_EDIT_PREVIEWS" envDefault:"true"`
 }
 
 func loadConfig() (config, error) {
@@ -118,13 +119,13 @@ func run(ctx context.Context) error {
 	if err := reconciler.SetupWithManager(mgr, rotated); err != nil {
 		return err
 	}
-	if err := setupProxy(mgr, c.Namespace); err != nil {
+	if err := setupProxy(mgr, c); err != nil {
 		return err
 	}
 	return mgr.Start(ctx)
 }
 
-func setupProxy(mgr manager.Manager, namespace string) error {
+func setupProxy(mgr manager.Manager, c config) error {
 	const cert, key = "/var/run/kube-jit/tls/tls.crt", "/var/run/kube-jit/tls/tls.key"
 	watcher, err := certwatcher.New(cert, key)
 	if err != nil {
@@ -133,10 +134,11 @@ func setupProxy(mgr manager.Manager, namespace string) error {
 	if err := mgr.Add(watcher); err != nil {
 		return err
 	}
-	handler, err := proxy.New(mgr.GetConfig(), mgr.GetAPIReader(), mgr.GetClient(), namespace)
+	handler, err := proxy.New(mgr.GetConfig(), mgr.GetAPIReader(), mgr.GetClient(), c.Namespace)
 	if err != nil {
 		return err
 	}
+	handler.EnableEditPreviews = c.EnableEditPreviews
 	if err := handler.WatchDecisions(mgr.GetCache()); err != nil {
 		return err
 	}

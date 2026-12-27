@@ -16,9 +16,15 @@ import (
 func TestLoadConfig(t *testing.T) {
 	t.Setenv("PROXY_NAMESPACE", "proxy")
 	t.Setenv("REQUEST_RETENTION", "")
+	t.Setenv("ENABLE_EDIT_PREVIEWS", "")
 	c, err := loadConfig()
 	require.NoError(t, err)
-	require.Equal(t, config{Namespace: "proxy"}, c)
+	require.Equal(t, config{Namespace: "proxy", Retention: 24 * time.Hour, EnableEditPreviews: true}, c)
+
+	t.Setenv("ENABLE_EDIT_PREVIEWS", "false")
+	c, err = loadConfig()
+	require.NoError(t, err)
+	require.False(t, c.EnableEditPreviews)
 
 	t.Setenv("REQUEST_RETENTION", "1h")
 	c, err = loadConfig()
@@ -33,6 +39,10 @@ func TestLoadConfig(t *testing.T) {
 	require.ErrorContains(t, err, "invalid duration")
 
 	t.Setenv("REQUEST_RETENTION", "0")
+	c, err = loadConfig()
+	require.NoError(t, err)
+	require.Zero(t, c.Retention)
+
 	t.Setenv("PROXY_NAMESPACE", "")
 	_, err = loadConfig()
 	require.ErrorContains(t, err, "PROXY_NAMESPACE")

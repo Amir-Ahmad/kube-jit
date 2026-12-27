@@ -25,7 +25,8 @@ IMAGE=kube-jit:dev mise run bundle  # writes bin/install.yaml
 ## Controller configuration
 
 - `PROXY_NAMESPACE` (required): trusted proxy namespace for the controller and leader election. The sample Deployment sets it to the pod's namespace.
-- `REQUEST_RETENTION` (optional): how long to keep completed requests after the decision or grant ends. Use a non-negative Go duration such as `1h`. Unset or `0` disables cleanup.
+- `REQUEST_RETENTION` (optional): how long to keep completed requests after the decision or grant ends. Use a non-negative Go duration such as `1h`. Defaults to `24h`. Set `0` to disable cleanup.
+- `ENABLE_EDIT_PREVIEWS` (optional, default `true`): set to `false` to disable diffs in new manual PUT and PATCH approval requests. Previews can bloat etcd over time; ensure that REQUEST_RETENTION is enabled.
 
 ## Testing
 

@@ -77,10 +77,32 @@ func TestPromptText(t *testing.T) {
 	require.Contains(t, text, "<code>deployments.apps/demo/scale</code>")
 	require.NotContains(t, text, "Timed approval")
 
+	q.Spec.EditPreview = &jit.EditDiff{Changes: []jit.FieldChange{
+		{Op: "patch", Path: "/metadata/annotations/example.org~1owner", After: `"<b>&"`},
+		{Op: "change", Path: "/spec/containers/0/image", Before: `"old"`, After: `"new"`},
+	}}
+	text = promptText(q)
+	require.Contains(t, text, `~ metadata.annotations[&#34;example.org/owner&#34;]: &#34;&lt;b&gt;&amp;&#34;`)
+	require.Contains(t, text, `~ spec.containers[0].image: &#34;old&#34; → &#34;new&#34;`)
+
 	q.Spec.Path = "/other/<b>&\nFake"
 	text = promptText(q)
 	require.Contains(t, text, `<code>/other/&lt;b&gt;&amp;\nFake</code>`)
 	require.NotContains(t, text, q.Spec.Path)
+}
+
+func TestPromptPreviewBudget(t *testing.T) {
+	q := &jit.JITAccessRequest{}
+	q.Spec.Method, q.Spec.Verb, q.Spec.Path = "PATCH", "patch", "/api/v1/namespaces/work/pods/demo"
+	q.Spec.EditPreview = &jit.EditDiff{}
+	for range 150 {
+		q.Spec.EditPreview.Changes = append(q.Spec.EditPreview.Changes, jit.FieldChange{Op: "add", Path: "/metadata/annotations/key", After: `"a&b"`})
+	}
+	text := promptText(q)
+	require.LessOrEqual(t, len(text), 4096)
+	require.Contains(t, text, "a&amp;b&#34;\n… more changes not shown</code></pre>")
+	require.Contains(t, text, "⏳ Expires")
+	require.Len(t, q.Spec.EditPreview.Changes, 150)
 }
 
 func TestDisableOnlyOwnPrompt(t *testing.T) {

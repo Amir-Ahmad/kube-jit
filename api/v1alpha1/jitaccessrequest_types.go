@@ -14,7 +14,25 @@ type PolicyRef struct {
 	Generation int64     `json:"generation"`
 }
 
-// RequestSpec records the operation without storing credentials or request bodies.
+// EditDiff is an advisory comparison for PUT or the requested operations for PATCH.
+type EditDiff struct {
+	// +kubebuilder:validation:Enum=Hidden;Unavailable;Apply
+	Notice    string        `json:"notice,omitempty"`
+	Changes   []FieldChange `json:"changes,omitempty"`
+	Truncated bool          `json:"truncated,omitempty"`
+}
+
+// FieldChange uses JSON Pointer paths and JSON-encoded values. An omitted
+// value is unknown or absent, distinct from the JSON literal null.
+type FieldChange struct {
+	Op     string `json:"op"`
+	Path   string `json:"path"`
+	From   string `json:"from,omitempty"`
+	Before string `json:"before,omitempty"`
+	After  string `json:"after,omitempty"`
+}
+
+// RequestSpec records the operation and optional non-Secret field changes.
 type RequestSpec struct {
 	Caller ServiceAccount `json:"caller"`
 	// CallerUID is the authenticated ServiceAccount UID from TokenReview.
@@ -29,7 +47,8 @@ type RequestSpec struct {
 	Path                    string         `json:"path"`
 	// RequestSHA256 covers method, request URI, forwarded operation headers and exact body bytes.
 	// +kubebuilder:validation:Pattern=`^[a-f0-9]{64}$`
-	RequestSHA256 string `json:"requestSHA256"`
+	RequestSHA256 string    `json:"requestSHA256"`
+	EditPreview   *EditDiff `json:"editPreview,omitempty"`
 	// ExpiresAt is the deadline for a decision, not the end of a timed grant.
 	ExpiresAt metav1.Time `json:"expiresAt"`
 }

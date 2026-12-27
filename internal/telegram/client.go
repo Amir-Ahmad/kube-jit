@@ -192,10 +192,12 @@ func promptText(q *jit.JITAccessRequest) string {
 	if s.Verb == "delete" || s.Verb == "deletecollection" {
 		icon = "🗑️"
 	}
-	return fmt.Sprintf("%s <b>%s</b> %s\n\n<b>Caller:</b> <code>%s/%s</code>\n<b>Policy:</b> <code>%s</code>\n<b>Run as:</b> <code>%s/%s</code>\n\n⏳ Expires <tg-time unix=\"%d\" format=\"r\">at %s UTC</tg-time>",
-		icon, promptValue(strings.ToUpper(s.Verb)), target(s), promptValue(s.Caller.Namespace), promptValue(s.Caller.Name),
+	heading := fmt.Sprintf("%s <b>%s</b> %s", icon, promptValue(strings.ToUpper(s.Verb)), target(s))
+	details := fmt.Sprintf("\n\n<b>Caller:</b> <code>%s/%s</code>\n<b>Policy:</b> <code>%s</code>\n<b>Run as:</b> <code>%s/%s</code>\n\n⏳ Expires <tg-time unix=\"%d\" format=\"r\">at %s UTC</tg-time>",
+		promptValue(s.Caller.Namespace), promptValue(s.Caller.Name),
 		promptValue(s.PolicyRef.Name), promptValue(s.ExecutionServiceAccount.Namespace), promptValue(s.ExecutionServiceAccount.Name),
 		s.ExpiresAt.Unix(), s.ExpiresAt.UTC().Format(time.TimeOnly))
+	return heading + renderPreview(s.EditPreview, 4096-len(heading)-len(details)) + details
 }
 
 // Send posts the approval prompt and returns its receipt for request status.

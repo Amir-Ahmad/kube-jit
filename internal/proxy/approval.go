@@ -41,11 +41,15 @@ func (h *Handler) approve(r *http.Request, info *request.RequestInfo, review aut
 			return true, nil
 		}
 	}
+	var preview *jit.EditDiff
+	if h.EnableEditPreviews {
+		preview = h.editPreview(r, info, headers, body, p.Spec.ExecutionServiceAccount)
+	}
 	deadline := time.Now().Add(2 * time.Minute).Truncate(time.Second)
 	spec := jit.RequestSpec{
 		Caller: caller, CallerUID: types.UID(review.User.UID), PolicyRef: ref,
 		ExecutionServiceAccount: p.Spec.ExecutionServiceAccount, Approval: p.Spec.Approval,
-		Method: r.Method, Verb: info.Verb, Path: r.URL.Path,
+		Method: r.Method, Verb: info.Verb, Path: r.URL.Path, EditPreview: preview,
 		RequestSHA256: digest(r, headers, body), ExpiresAt: metav1.NewTime(deadline),
 	}
 	q := &jit.JITAccessRequest{ObjectMeta: metav1.ObjectMeta{Namespace: h.namespace, GenerateName: "access-", Labels: labels}, Spec: spec}
