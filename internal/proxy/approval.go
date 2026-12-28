@@ -52,7 +52,7 @@ func (h *Handler) approve(r *http.Request, info *request.RequestInfo, review aut
 		Method: r.Method, Verb: info.Verb, Path: r.URL.Path, EditPreview: preview,
 		RequestSHA256: digest(r, headers, body), ExpiresAt: metav1.NewTime(deadline),
 	}
-	q := &jit.JITAccessRequest{ObjectMeta: metav1.ObjectMeta{Namespace: h.namespace, GenerateName: "access-", Labels: labels}, Spec: spec}
+	q := &jit.JITAccessRequest{Namespace: h.namespace, GenerateName: "access-", Labels: labels, Spec: spec}
 	if err := h.writer.Create(ctx, q); err != nil {
 		return false, err
 	}

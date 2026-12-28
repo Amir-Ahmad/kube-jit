@@ -85,10 +85,10 @@ func setup(t *testing.T, mode string) *fixture {
 	scheme := runtime.NewScheme()
 	require.NoError(t, jit.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
-	p := &jit.JITAccessPolicy{ObjectMeta: metav1.ObjectMeta{Name: "policy", UID: "policy-id", Generation: 4}, Spec: jit.PolicySpec{
+	p := &jit.JITAccessPolicy{Name: "policy", UID: "policy-id", Generation: 4, Spec: jit.PolicySpec{
 		Subjects: []jit.ServiceAccount{{Namespace: "work", Name: "caller"}}, ExecutionServiceAccount: jit.ServiceAccount{Namespace: "exec", Name: "editor"}, Approval: jit.Approval{Mode: mode, ApprovalGatewayRef: &jit.NameRef{Name: "gateway"}},
 	}}
-	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: "exec", Name: "editor"}}
+	sa := &corev1.ServiceAccount{Namespace: "exec", Name: "editor"}
 	f := &fixture{t: t, Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(p, sa).Build(), token: authn.TokenReviewStatus{Authenticated: true, Audiences: []string{audience}, User: authn.UserInfo{Username: "system:serviceaccount:work:caller", UID: "caller-id"}}, sar: authz.SubjectAccessReviewStatus{Allowed: true}}
 	h, err := New(&rest.Config{Host: "https://api.test", BearerToken: "proxy-token", Transport: f}, f, f, "proxy")
 	require.NoError(t, err)
@@ -213,7 +213,8 @@ func TestManualOnce(t *testing.T) {
 	f.decide = func(q *jit.JITAccessRequest) {
 		require.Equal(t, "caller-id", string(q.Spec.CallerUID))
 		require.Equal(t, int64(4), q.Spec.PolicyRef.Generation)
-		require.Equal(t, strings.Split(patchURI, "?")[0], q.Spec.Path)
+		path, _, _ := strings.Cut(patchURI, "?")
+		require.Equal(t, path, q.Spec.Path)
 		require.Equal(t, "patch", q.Spec.Verb)
 		require.Equal(t, []jit.FieldChange{{Op: "patch", Path: "/spec/replicas", After: "2"}}, q.Spec.EditPreview.Changes)
 		require.Len(t, q.Spec.RequestSHA256, 64)
@@ -231,7 +232,7 @@ func TestManualRecheck(t *testing.T) {
 		func(f *fixture) { f.token.Audiences = nil },
 		func(f *fixture) { f.sar.Allowed = false },
 		func(f *fixture) {
-			require.NoError(t, f.Delete(t.Context(), &jit.JITAccessPolicy{ObjectMeta: metav1.ObjectMeta{Name: "policy"}}))
+			require.NoError(t, f.Delete(t.Context(), &jit.JITAccessPolicy{Name: "policy"}))
 		},
 	} {
 		f := setup(t, "Manual")
@@ -243,7 +244,7 @@ func TestManualRecheck(t *testing.T) {
 func TestDecisionWakeup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := setup(t, "Manual")
-		q := &jit.JITAccessRequest{ObjectMeta: metav1.ObjectMeta{Name: "pending", Namespace: "proxy", UID: "original"}}
+		q := &jit.JITAccessRequest{Name: "pending", Namespace: "proxy", UID: "original"}
 		require.NoError(t, f.Client.Create(t.Context(), q))
 		start := time.Now()
 		done := make(chan error, 1)

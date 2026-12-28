@@ -31,8 +31,8 @@ func TestPendingDependencyWatches(t *testing.T) {
 	unrelated.Spec.Approval.ApprovalGatewayRef = nil
 	r.Client = fake.NewClientBuilder().WithScheme(r.Scheme()).WithObjects(q, done, deleting, other, unrelated).
 		WithIndex(q, policyIndex, pendingDependency(policyIndex)).WithIndex(q, gatewayIndex, pendingDependency(gatewayIndex)).Build()
-	gateway := &jit.JITApprovalGateway{ObjectMeta: metav1.ObjectMeta{Name: "team", Namespace: q.Namespace}}
-	policy := &jit.JITAccessPolicy{ObjectMeta: metav1.ObjectMeta{Name: "edit"}}
+	gateway := &jit.JITApprovalGateway{Name: "team", Namespace: q.Namespace}
+	policy := &jit.JITAccessPolicy{Name: "edit"}
 	require.Equal(t, []ctrl.Request{req}, r.dependents(t.Context(), gateway))
 	require.ElementsMatch(t, []ctrl.Request{req, {NamespacedName: client.ObjectKeyFromObject(other)}}, r.dependents(t.Context(), policy))
 }

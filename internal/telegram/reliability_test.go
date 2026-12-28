@@ -12,7 +12,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -235,7 +234,7 @@ func TestIndependentBotsPollConcurrently(t *testing.T) {
 	g.Name, g.UID, g.ResourceVersion = "other", "", ""
 	g.Spec.Telegram.BotTokenSecretRef.Name = "other"
 	require.NoError(t, c.Create(t.Context(), &g))
-	require.NoError(t, c.Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: "other"}, Data: map[string][]byte{"custom": []byte("456:second")}}))
+	require.NoError(t, c.Create(t.Context(), &corev1.Secret{Namespace: key.Namespace, Name: "other", Data: map[string][]byte{"custom": []byte("456:second")}}))
 
 	old := http.DefaultTransport
 	defer func() { http.DefaultTransport = old }()

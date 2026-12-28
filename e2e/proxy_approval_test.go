@@ -26,7 +26,7 @@ const change = `{"data":{"value":"approved"}}`
 func newManualProxy(t *testing.T) *manualProxy {
 	t.Helper()
 	f := newProxy(t)
-	createForTest(t, f.Client, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "demo", Namespace: f.ns}, Data: map[string]string{"value": "original"}})
+	createForTest(t, f.Client, &corev1.ConfigMap{Name: "demo", Namespace: f.ns, Data: map[string]string{"value": "original"}})
 	bot := newMockBot(t)
 	_, g := newGateway(t, f.Client, bot)
 	policy := f.policy(t, f.execution, jit.Approval{Mode: "Manual", ApprovalGatewayRef: &jit.NameRef{Name: g.Name}, AllowedMinutes: []int32{15}})

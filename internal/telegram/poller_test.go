@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -25,18 +24,18 @@ func fixture(t *testing.T) (*poller, *Bot, client.ObjectKey) {
 	if err := jit.AddToScheme(s); err != nil {
 		t.Fatal(err)
 	}
-	q := &jit.JITAccessRequest{ObjectMeta: metav1.ObjectMeta{Namespace: "proxy", Name: "request", UID: "uid"}}
+	q := &jit.JITAccessRequest{Namespace: "proxy", Name: "request", UID: "uid"}
 	q.Spec.Approval.ApprovalGatewayRef = &jit.NameRef{Name: "telegram"}
 	q.Status.Prompt = &jit.PromptReceipt{Provider: "telegram", AccountID: "123", DestinationID: "-1", MessageID: "5"}
-	g := &jit.JITApprovalGateway{ObjectMeta: metav1.ObjectMeta{Namespace: q.Namespace, Name: "telegram"}}
+	g := &jit.JITApprovalGateway{Namespace: q.Namespace, Name: "telegram"}
 	g.Spec.Telegram = &jit.Telegram{
 		ChatID:            -1,
 		ApproverIDs:       []int64{44},
 		BotTokenSecretRef: corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "bot"}, Key: "custom"},
 	}
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: q.Namespace, Name: "bot"},
-		Data:       map[string][]byte{"custom": []byte(token)},
+		Namespace: q.Namespace, Name: "bot",
+		Data: map[string][]byte{"custom": []byte(token)},
 	}
 	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(q).WithIndex(q, pendingIndex, pendingPrompt).WithObjects(q, g, secret).Build()
 	b, err := NewBot(t.Context(), c, g)

@@ -15,7 +15,7 @@ import (
 	"github.com/Amir-Ahmad/kube-jit/internal/approval"
 )
 
-var req = ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "proxy", Name: "request"}}
+var req = ctrl.Request{Namespace: "proxy", Name: "request"}
 
 func fixture(t *testing.T) *JITAccessRequestReconciler {
 	t.Helper()
@@ -25,7 +25,7 @@ func fixture(t *testing.T) *JITAccessRequestReconciler {
 	}
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	q := &jit.JITAccessRequest{
-		ObjectMeta: metav1.ObjectMeta{Namespace: req.Namespace, Name: req.Name, UID: "uid"},
+		Namespace: req.Namespace, Name: req.Name, UID: "uid",
 		Spec: jit.RequestSpec{
 			Caller:                  jit.ServiceAccount{Namespace: "work", Name: "reader"},
 			CallerUID:               "reader-uid",
@@ -40,7 +40,7 @@ func fixture(t *testing.T) *JITAccessRequestReconciler {
 		},
 	}
 	p := &jit.JITAccessPolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: "edit", UID: "policy", Generation: 2},
+		Name: "edit", UID: "policy", Generation: 2,
 		Spec: jit.PolicySpec{
 			Subjects:                []jit.ServiceAccount{q.Spec.Caller},
 			ExecutionServiceAccount: q.Spec.ExecutionServiceAccount,

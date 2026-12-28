@@ -45,7 +45,7 @@ func newProxy(t *testing.T) *proxyFixture {
 	k, err := kubernetes.NewForConfig(kindConfig(t))
 	require.NoError(t, err)
 	// Never give a test execution account write access to the proxy namespace.
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "jit-proxy-"}}
+	ns := &corev1.Namespace{GenerateName: "jit-proxy-"}
 	createForTest(t, c, ns)
 	f := &proxyFixture{Client: c, k: k, ns: ns.Name, maps: "/api/v1/namespaces/" + ns.Name + "/configmaps"}
 	f.caller = f.account(t, "caller")
@@ -59,7 +59,7 @@ func newProxy(t *testing.T) *proxyFixture {
 
 func (f *proxyFixture) account(t *testing.T, name string) *corev1.ServiceAccount {
 	t.Helper()
-	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: f.ns, Name: name}}
+	sa := &corev1.ServiceAccount{Namespace: f.ns, Name: name}
 	createForTest(t, f.Client, sa)
 	return sa
 }

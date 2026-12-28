@@ -91,8 +91,8 @@ func createForTest(t *testing.T, c client.Client, obj client.Object) {
 
 func bindPolicy(t *testing.T, c client.Client, q *jit.JITAccessRequest) *jit.JITAccessPolicy {
 	policy := &jit.JITAccessPolicy{
-		ObjectMeta: metav1.ObjectMeta{GenerateName: "e2e-"},
-		Spec:       jit.PolicySpec{Subjects: []jit.ServiceAccount{q.Spec.Caller}, ExecutionServiceAccount: q.Spec.ExecutionServiceAccount, Approval: q.Spec.Approval},
+		GenerateName: "e2e-",
+		Spec:         jit.PolicySpec{Subjects: []jit.ServiceAccount{q.Spec.Caller}, ExecutionServiceAccount: q.Spec.ExecutionServiceAccount, Approval: q.Spec.Approval},
 	}
 	createForTest(t, c, policy)
 	q.Spec.PolicyRef = jit.PolicyRef{Name: policy.Name, UID: policy.UID, Generation: policy.Generation}
@@ -143,7 +143,7 @@ func TestRequestRetention(t *testing.T) {
 
 func newRequest(expiresAt time.Time) *jit.JITAccessRequest {
 	return &jit.JITAccessRequest{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "kube-jit", GenerateName: "e2e-"},
+		Namespace: "kube-jit", GenerateName: "e2e-",
 		Spec: jit.RequestSpec{
 			Caller:                  jit.ServiceAccount{Namespace: "default", Name: "caller"},
 			CallerUID:               "e2e-caller",

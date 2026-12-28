@@ -7,7 +7,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	jit "github.com/Amir-Ahmad/kube-jit/api/v1alpha1"
@@ -40,7 +39,7 @@ func (p *fakeProvider) Disable(_ context.Context, receipt *jit.PromptReceipt) er
 func withGateway(t *testing.T) (*JITAccessRequestReconciler, *fakeProvider) {
 	t.Helper()
 	r := fixture(t)
-	g := &jit.JITApprovalGateway{ObjectMeta: metav1.ObjectMeta{Name: "team", Namespace: req.Namespace}}
+	g := &jit.JITApprovalGateway{Name: "team", Namespace: req.Namespace}
 	require.NoError(t, r.Create(t.Context(), g))
 	p := &fakeProvider{}
 	r.Resolve = func(_ context.Context, _ client.Reader, gateway *jit.JITApprovalGateway) (approval.Provider, error) {
