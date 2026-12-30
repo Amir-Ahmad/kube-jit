@@ -33,9 +33,9 @@ import (
 )
 
 type config struct {
-	Namespace          string        `env:"PROXY_NAMESPACE,notEmpty"`
-	Retention          time.Duration `env:"REQUEST_RETENTION" envDefault:"24h"`
-	EnableEditPreviews bool          `env:"ENABLE_EDIT_PREVIEWS" envDefault:"true"`
+	Namespace      string        `env:"PROXY_NAMESPACE,notEmpty"`
+	Retention      time.Duration `env:"REQUEST_RETENTION" envDefault:"24h"`
+	EnablePreviews bool          `env:"ENABLE_PREVIEWS" envDefault:"true"`
 }
 
 func loadConfig() (config, error) {
@@ -138,7 +138,7 @@ func setupProxy(mgr manager.Manager, c config) error {
 	if err != nil {
 		return err
 	}
-	handler.EnableEditPreviews = c.EnableEditPreviews
+	handler.EnablePreviews = c.EnablePreviews
 	if err := handler.WatchDecisions(mgr.GetCache()); err != nil {
 		return err
 	}

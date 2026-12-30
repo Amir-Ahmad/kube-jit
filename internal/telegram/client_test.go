@@ -77,10 +77,8 @@ func TestPromptText(t *testing.T) {
 	require.Contains(t, text, "<code>deployments.apps/demo/scale</code>")
 	require.NotContains(t, text, "Timed approval")
 
-	q.Spec.EditPreview = &jit.EditDiff{Changes: []jit.FieldChange{
-		{Op: "patch", Path: "/metadata/annotations/example.org~1owner", After: `"<b>&"`},
-		{Op: "change", Path: "/spec/containers/0/image", Before: `"old"`, After: `"new"`},
-	}}
+	q.Spec.Preview = &jit.RequestPreview{Format: "diff", Content: `~ metadata.annotations["example.org/owner"]: "<b>&"
+~ spec.containers[0].image: "old" → "new"`}
 	text = promptText(q)
 	require.Contains(t, text, `~ metadata.annotations[&#34;example.org/owner&#34;]: &#34;&lt;b&gt;&amp;&#34;`)
 	require.Contains(t, text, `~ spec.containers[0].image: &#34;old&#34; → &#34;new&#34;`)
@@ -91,18 +89,27 @@ func TestPromptText(t *testing.T) {
 	require.NotContains(t, text, q.Spec.Path)
 }
 
+func TestExecPrompt(t *testing.T) {
+	q := &jit.JITAccessRequest{}
+	q.Spec.Method, q.Spec.Verb, q.Spec.Path = "GET", "exec", "/api/v1/namespaces/work/pods/demo/exec"
+	q.Spec.Preview = &jit.RequestPreview{Format: "text", Content: "Container: \"app\"\nCommand: [\"echo\" \"<b>&\"]"}
+	text := promptText(q)
+	require.Contains(t, text, "<b>EXEC</b> <code>pods/demo/exec</code>")
+	require.Contains(t, text, `Container: &#34;app&#34;`)
+	require.Contains(t, text, `Command: [&#34;echo&#34; &#34;&lt;b&gt;&amp;&#34;]`)
+}
+
 func TestPromptPreviewBudget(t *testing.T) {
 	q := &jit.JITAccessRequest{}
 	q.Spec.Method, q.Spec.Verb, q.Spec.Path = "PATCH", "patch", "/api/v1/namespaces/work/pods/demo"
-	q.Spec.EditPreview = &jit.EditDiff{}
-	for range 150 {
-		q.Spec.EditPreview.Changes = append(q.Spec.EditPreview.Changes, jit.FieldChange{Op: "add", Path: "/metadata/annotations/key", After: `"a&b"`})
-	}
+	q.Spec.Preview = &jit.RequestPreview{Format: "diff", Content: strings.Repeat("+ metadata.annotations.key: \"a&b\"\n", 150)}
 	text := promptText(q)
 	require.LessOrEqual(t, len(text), 4096)
-	require.Contains(t, text, "a&amp;b&#34;\n… more changes not shown</code></pre>")
+	require.Contains(t, text, "a&amp;b&#34;\n… preview truncated</code></pre>")
 	require.Contains(t, text, "⏳ Expires")
-	require.Len(t, q.Spec.EditPreview.Changes, 150)
+	require.Equal(t, 150, strings.Count(q.Spec.Preview.Content, "\n"))
+	q.Spec.Preview = &jit.RequestPreview{Format: "yaml", Content: "kind: Pod", Truncated: true}
+	require.Contains(t, promptText(q), "<code class=\"language-yaml\">kind: Pod\n… preview truncated</code>")
 }
 
 func TestDisableOnlyOwnPrompt(t *testing.T) {

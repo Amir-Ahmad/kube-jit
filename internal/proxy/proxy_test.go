@@ -199,9 +199,9 @@ func TestUnsupported(t *testing.T) {
 
 func TestManualPreviewDisabled(t *testing.T) {
 	f := setup(t, "Manual")
-	f.h.EnableEditPreviews = false
+	f.h.EnablePreviews = false
 	f.decide = func(q *jit.JITAccessRequest) {
-		require.Nil(t, q.Spec.EditPreview)
+		require.Nil(t, q.Spec.Preview)
 		q.Status.Decision = "ApprovedOnce"
 	}
 	f.call("PATCH", patchURI, 202)
@@ -209,14 +209,14 @@ func TestManualPreviewDisabled(t *testing.T) {
 
 func TestManualOnce(t *testing.T) {
 	f := setup(t, "Manual")
-	f.h.EnableEditPreviews = true
+	f.h.EnablePreviews = true
 	f.decide = func(q *jit.JITAccessRequest) {
 		require.Equal(t, "caller-id", string(q.Spec.CallerUID))
 		require.Equal(t, int64(4), q.Spec.PolicyRef.Generation)
 		path, _, _ := strings.Cut(patchURI, "?")
 		require.Equal(t, path, q.Spec.Path)
 		require.Equal(t, "patch", q.Spec.Verb)
-		require.Equal(t, []jit.FieldChange{{Op: "patch", Path: "/spec/replicas", After: "2"}}, q.Spec.EditPreview.Changes)
+		require.Equal(t, &jit.RequestPreview{Format: "diff", Content: "~ spec.replicas: 2"}, q.Spec.Preview)
 		require.Len(t, q.Spec.RequestSHA256, 64)
 		q.Status.Decision = "ApprovedOnce"
 	}

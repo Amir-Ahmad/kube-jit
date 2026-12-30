@@ -9,28 +9,47 @@ import (
 	"mime"
 	"net/http"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/apiserver/pkg/endpoints/request"
+	"sigs.k8s.io/yaml"
 
 	jit "github.com/Amir-Ahmad/kube-jit/api/v1alpha1"
 )
 
 // Never submit a mutation (even dry-run) before approval. PATCH describes
 // intent, not the result of server-side merging, defaulting or admission.
-func (h *Handler) editPreview(r *http.Request, info *request.RequestInfo, headers http.Header, body []byte, sa jit.ServiceAccount) *jit.EditDiff {
-	if info.Verb != "patch" && info.Verb != "update" {
+func (h *Handler) requestPreview(r *http.Request, info *request.RequestInfo, headers http.Header, body []byte, sa jit.ServiceAccount) *jit.RequestPreview {
+	if info.Subresource == "exec" {
+		return textPreview(execPreview(r.URL.Query()))
+	}
+	switch info.Verb {
+	case "create", "patch", "update", "delete", "deletecollection":
+	default:
 		return nil
 	}
-	if info.Resource == "secrets" {
-		return &jit.EditDiff{Notice: "Hidden"}
+	if info.Resource == "secrets" || info.Resource == "tokenreviews" {
+		return textPreview("Sensitive resource hidden")
 	}
-	unavailable := &jit.EditDiff{Notice: "Unavailable"}
-	if !info.IsResourceRequest || info.Name == "" || len(headers.Values("Content-Type")) != 1 || len(headers.Values("Content-Encoding")) != 0 || len(body) > 1<<20 {
+	unavailable := textPreview("Preview unavailable")
+	if !info.IsResourceRequest {
+		return unavailable
+	}
+	if info.Verb == "delete" || info.Verb == "deletecollection" {
+		content := "Delete " + strconv.Quote(r.URL.Path)
+		q := r.URL.Query()
+		for _, key := range []string{"labelSelector", "fieldSelector"} {
+			if value := q.Get(key); value != "" {
+				content += "\n" + key + ": " + strconv.Quote(value)
+			}
+		}
+		return textPreview(content)
+	}
+	if (info.Verb != "create" && info.Name == "") || len(headers.Values("Content-Type")) != 1 || len(headers.Values("Content-Encoding")) != 0 || len(body) > 1<<20 {
 		return unavailable
 	}
 	media, _, err := mime.ParseMediaType(headers.Get("Content-Type"))
@@ -38,23 +57,43 @@ func (h *Handler) editPreview(r *http.Request, info *request.RequestInfo, header
 		return unavailable
 	}
 	var p preview
-	if r.Method == http.MethodPatch {
+	switch info.Verb {
+	case "create":
+		if info.Subresource != "" || (media != "application/json" && media != "application/yaml") {
+			return unavailable
+		}
+		if media == "application/yaml" {
+			body, err = yaml.YAMLToJSON(body)
+		}
+		if err != nil || object(body) == nil {
+			return unavailable
+		}
+		manifest, err := yaml.JSONToYAML(body)
+		if err != nil {
+			return unavailable
+		}
+		return boundedPreview("yaml", strings.TrimSuffix(string(manifest), "\n"))
+	case "patch":
 		p.patch = true
 		switch media {
 		case "application/json-patch+json":
 			return jsonPatchPreview(body)
 		case "application/merge-patch+json", "application/strategic-merge-patch+json":
 		case "application/apply-patch+yaml":
-			body, err = yaml.ToJSON(body)
-			if err != nil {
-				return unavailable
+			if !json.Valid(body) {
+				body, err = yaml.YAMLToJSON(body)
+				if err != nil {
+					return unavailable
+				}
 			}
-			p.Notice = "Apply"
+			p.add("Apply: omitted fields may also change")
 		default:
 			return unavailable
 		}
-	} else if r.Method != http.MethodPut || media != "application/json" || info.Subresource != "" {
-		return unavailable
+	case "update":
+		if media != "application/json" || info.Subresource != "" {
+			return unavailable
+		}
 	}
 	next := object(body)
 	if next == nil {
@@ -68,7 +107,7 @@ func (h *Handler) editPreview(r *http.Request, info *request.RequestInfo, header
 		}
 	}
 	p.fields("", old, next, 0)
-	return &p.EditDiff
+	return p.result()
 }
 
 func object(data []byte) map[string]any {
@@ -109,45 +148,101 @@ func (h *Handler) liveObject(ctx context.Context, path string, sa jit.ServiceAcc
 const maxPreviewBytes = 16 << 10
 
 type preview struct {
-	jit.EditDiff
-	patch bool
-	size  int
+	lines     strings.Builder
+	patch     bool
+	truncated bool
+	size      int
 }
 
-func (p *preview) add(change jit.FieldChange) {
-	encoded, _ := json.Marshal(change)
-	p.size += len(encoded) + 1
-	// Reserve space for the outer object, notice and truncation flag.
+func textPreview(content string) *jit.RequestPreview { return boundedPreview("text", content) }
+
+func boundedPreview(format, content string) *jit.RequestPreview {
+	var p preview
+	for line := range strings.SplitSeq(content, "\n") {
+		p.add(line)
+		if p.truncated {
+			break
+		}
+	}
+	return &jit.RequestPreview{Format: format, Content: p.lines.String(), Truncated: p.truncated}
+}
+
+func (p *preview) result() *jit.RequestPreview {
+	if p.lines.Len() == 0 && !p.truncated {
+		return textPreview("No field changes detected")
+	}
+	return &jit.RequestPreview{Format: "diff", Content: p.lines.String(), Truncated: p.truncated}
+}
+
+func (p *preview) add(line string) {
+	// JSON quotes cost as much as the escaped newline. Reserve the envelope too.
+	p.size += len(jsonValue(line))
 	if p.size > maxPreviewBytes-64 {
-		p.Truncated = true
+		p.truncated = true
 		return
 	}
-	p.Changes = append(p.Changes, change)
+	if p.lines.Len() > 0 {
+		p.lines.WriteByte('\n')
+	}
+	p.lines.WriteString(line)
 }
 
-var pointerEscape = strings.NewReplacer("~", "~0", "/", "~1")
+var (
+	pointerDecode = strings.NewReplacer("~1", "/", "~0", "~")
+	fieldName     = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z_0-9]*$`)
+	arrayIndex    = regexp.MustCompile(`^(0|[1-9][0-9]*)$`)
+)
+
+func childPath(path, key string) string {
+	switch {
+	case fieldName.MatchString(key):
+		if path == "" {
+			return key
+		}
+		return path + "." + key
+	case arrayIndex.MatchString(key):
+		return path + "[" + key + "]"
+	default:
+		return path + "[" + strconv.Quote(key) + "]"
+	}
+}
+
+func displayPath(pointer string) string {
+	if pointer == "" {
+		return "(root)"
+	}
+	var path strings.Builder
+	for part := range strings.SplitSeq(strings.TrimPrefix(pointer, "/"), "/") {
+		key := pointerDecode.Replace(part)
+		if path.Len() > 0 && fieldName.MatchString(key) {
+			path.WriteByte('.')
+		}
+		path.WriteString(childPath("", key))
+	}
+	return path.String()
+}
 
 func (p *preview) fields(path string, old, next map[string]any, depth int) {
 	keys := slices.AppendSeq(slices.Collect(maps.Keys(next)), maps.Keys(old))
 	slices.Sort(keys)
 	for _, key := range slices.Compact(keys) {
-		if p.Truncated {
+		if p.truncated {
 			return
 		}
 		before, existed := old[key]
 		after, present := next[key]
-		p.field(path+"/"+pointerEscape.Replace(key), before, existed, after, present, depth)
+		p.field(childPath(path, key), before, existed, after, present, depth)
 	}
 }
 
-func (p *preview) field(field string, before any, existed bool, after any, present bool, depth int) {
+func (p *preview) field(path string, before any, existed bool, after any, present bool, depth int) {
 	if !p.patch && existed && present && reflect.DeepEqual(before, after) {
 		return
 	}
 	a, aMap := before.(map[string]any)
 	b, bMap := after.(map[string]any)
 	if depth < 32 && bMap && (aMap || (!existed && len(b) > 0)) {
-		p.fields(field, a, b, depth+1)
+		p.fields(path, a, b, depth+1)
 		return
 	}
 	// Strategic patches can merge lists by key; only compare PUT lists by index.
@@ -155,7 +250,7 @@ func (p *preview) field(field string, before any, existed bool, after any, prese
 	newList, newOK := after.([]any)
 	if depth < 32 && oldOK && newOK {
 		for i := range max(len(oldList), len(newList)) {
-			if p.Truncated {
+			if p.truncated {
 				return
 			}
 			var prev, next any
@@ -165,26 +260,22 @@ func (p *preview) field(field string, before any, existed bool, after any, prese
 			if i < len(newList) {
 				next = newList[i]
 			}
-			p.field(field+"/"+strconv.Itoa(i), prev, i < len(oldList), next, i < len(newList), depth+1)
+			p.field(childPath(path, strconv.Itoa(i)), prev, i < len(oldList), next, i < len(newList), depth+1)
 		}
 		return
 	}
-	change := jit.FieldChange{Op: "change", Path: field}
 	switch {
-	case !present || (p.patch && after == nil):
-		change.Op = "remove"
+	case !present:
+		p.add("- " + path + ": " + jsonValue(before))
+	case p.patch && after == nil:
+		p.add("- " + path)
 	case p.patch:
-		change.Op = "patch"
+		p.add("~ " + path + ": " + jsonValue(after))
 	case !existed:
-		change.Op = "add"
+		p.add("+ " + path + ": " + jsonValue(after))
+	default:
+		p.add("~ " + path + ": " + jsonValue(before) + " → " + jsonValue(after))
 	}
-	if existed {
-		change.Before = jsonValue(before)
-	}
-	if change.Op != "remove" {
-		change.After = jsonValue(after)
-	}
-	p.add(change)
 }
 
 // Inputs are decoded JSON. Keep string quotes and distinguish null from absent.
@@ -193,34 +284,38 @@ func jsonValue(v any) string {
 	return string(data)
 }
 
-func jsonPatchPreview(body []byte) *jit.EditDiff {
+func jsonPatchPreview(body []byte) *jit.RequestPreview {
 	var ops []struct {
 		Op, Path, From string
 		Value          json.RawMessage
 	}
-	unavailable := &jit.EditDiff{Notice: "Unavailable"}
+	unavailable := textPreview("Preview unavailable")
 	if json.Unmarshal(body, &ops) != nil || ops == nil {
 		return unavailable
 	}
 	var p preview
 	for _, op := range ops {
-		change := jit.FieldChange{Op: op.Op, Path: op.Path}
+		path := displayPath(op.Path)
+		if (op.Op == "add" || op.Op == "replace" || op.Op == "test") && op.Value == nil {
+			return unavailable
+		}
 		switch op.Op {
-		case "add", "replace", "test":
-			if op.Value == nil {
-				return unavailable
-			}
-			change.After = jsonValue(op.Value)
+		case "add":
+			p.add("+ " + path + ": " + jsonValue(op.Value))
+		case "replace":
+			p.add("~ " + path + ": " + jsonValue(op.Value))
+		case "test":
+			p.add("test " + path + " == " + jsonValue(op.Value))
 		case "remove":
+			p.add("- " + path)
 		case "move", "copy":
-			change.From = op.From
+			p.add(op.Op + " " + displayPath(op.From) + " → " + path)
 		default:
 			return unavailable
 		}
-		p.add(change)
-		if p.Truncated {
+		if p.truncated {
 			break
 		}
 	}
-	return &p.EditDiff
+	return p.result()
 }

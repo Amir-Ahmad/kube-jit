@@ -32,8 +32,8 @@ const audience = "k8s-jit-proxy"
 var resolver = request.RequestInfoFactory{APIPrefixes: sets.NewString("api", "apis"), GrouplessAPIPrefixes: sets.NewString("api")}
 
 type Handler struct {
-	// EnableEditPreviews opts into storing field changes on manual requests.
-	EnableEditPreviews bool
+	// EnablePreviews stores resource and exec previews on manual requests.
+	EnablePreviews bool
 
 	waiters   sync.Map      // request UID -> buffered wakeup channel
 	reader    client.Reader // Direct reads: policy revocations must not wait for cache sync.
@@ -110,6 +110,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			headers[key] = values
 		}
 	}
+	if info.Subresource == "exec" {
+		execHeaders(headers, r.Header)
+	}
 	if p.Spec.Approval.Mode == "Manual" {
 		allowed, err := h.approve(r, info, review, caller, p, headers, body)
 		if err != nil {
@@ -135,6 +138,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}, ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
 		http.Error(w, "Kubernetes API unavailable", 502)
 	}}
+	if info.Subresource == "exec" {
+		// ReverseProxy closes the upgraded backend on context cancellation.
+		execCtx, stop := context.WithTimeout(clientCtx, 60*time.Second)
+		defer stop()
+		r = r.WithContext(execCtx)
+	}
 	if info.Verb == "watch" {
 		// Approval gates opening the stream, not its lifetime. Keep client
 		// cancellation but drop the ordinary request and server write deadlines.
@@ -157,11 +166,17 @@ func operation(r *http.Request) (*request.RequestInfo, bool) {
 	u := r.URL
 	q, err := url.ParseQuery(u.RawQuery)
 	clean := u.Path == "/" || path.Clean(u.Path) == strings.TrimSuffix(u.Path, "/")
-	if err != nil || u.IsAbs() || u.RawPath != "" || !strings.HasPrefix(u.Path, "/") || !clean || r.Header.Get("Upgrade") != "" {
+	if err != nil || u.IsAbs() || u.RawPath != "" || !strings.HasPrefix(u.Path, "/") || !clean {
 		return nil, false
 	}
 	info, err := resolver.NewRequestInfo(r)
 	if err != nil || info.Verb == "proxy" {
+		return nil, false
+	}
+	if info.Subresource == "exec" {
+		return info, validExec(r, info, q)
+	}
+	if len(r.Header.Values("Upgrade")) != 0 {
 		return nil, false
 	}
 	for _, v := range q["follow"] {
@@ -181,7 +196,7 @@ func operation(r *http.Request) (*request.RequestInfo, bool) {
 		}
 	}
 	switch info.Subresource {
-	case "exec", "attach", "portforward", "proxy":
+	case "attach", "portforward", "proxy":
 		return nil, false
 	}
 	return info, true
@@ -252,12 +267,17 @@ func (h *Handler) allowed(ctx context.Context, sa jit.ServiceAccount, i *request
 	} else {
 		spec.NonResourceAttributes = &authz.NonResourceAttributes{Path: i.Path, Verb: i.Verb}
 	}
-	sar := authz.SubjectAccessReview{Spec: spec}
-	if err := h.writer.Create(ctx, &sar); err != nil {
-		return false, err
+	// WebSocket exec uses GET, but newer API servers also authorize create.
+	if i.Subresource == "exec" {
+		create := *spec.ResourceAttributes
+		create.Verb = "create"
+		ok, err := h.review(ctx, authz.SubjectAccessReviewSpec{User: spec.User, Groups: spec.Groups, ResourceAttributes: &create})
+		if err != nil || !ok {
+			return false, err
+		}
 	}
-	if !sar.Status.Allowed || sar.Status.Denied || sar.Status.EvaluationError != "" {
-		return false, nil
+	if ok, err := h.review(ctx, spec); err != nil || !ok {
+		return false, err
 	}
 	// Kubernetes can impersonate a name even after the account is deleted.
 	var account corev1.ServiceAccount
@@ -265,4 +285,12 @@ func (h *Handler) allowed(ctx context.Context, sa jit.ServiceAccount, i *request
 		return false, client.IgnoreNotFound(err)
 	}
 	return account.DeletionTimestamp == nil, nil
+}
+
+func (h *Handler) review(ctx context.Context, spec authz.SubjectAccessReviewSpec) (bool, error) {
+	sar := authz.SubjectAccessReview{Spec: spec}
+	if err := h.writer.Create(ctx, &sar); err != nil {
+		return false, err
+	}
+	return sar.Status.Allowed && !sar.Status.Denied && sar.Status.EvaluationError == "", nil
 }

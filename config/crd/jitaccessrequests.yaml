@@ -97,40 +97,6 @@ spec:
                   TokenReview.
                 minLength: 1
                 type: string
-              editPreview:
-                description: EditDiff is an advisory comparison for PUT or the requested
-                  operations for PATCH.
-                properties:
-                  changes:
-                    items:
-                      description: |-
-                        FieldChange uses JSON Pointer paths and JSON-encoded values. An omitted
-                        value is unknown or absent, distinct from the JSON literal null.
-                      properties:
-                        after:
-                          type: string
-                        before:
-                          type: string
-                        from:
-                          type: string
-                        op:
-                          type: string
-                        path:
-                          type: string
-                      required:
-                      - op
-                      - path
-                      type: object
-                    type: array
-                  notice:
-                    enum:
-                    - Hidden
-                    - Unavailable
-                    - Apply
-                    type: string
-                  truncated:
-                    type: boolean
-                type: object
               executionServiceAccount:
                 description: ServiceAccount identifies an account by exact namespace
                   and name.
@@ -173,6 +139,25 @@ spec:
                 - generation
                 - name
                 - uid
+                type: object
+              preview:
+                description: RequestPreview is advisory, gateway-independent text,
+                  never an executable request.
+                properties:
+                  content:
+                    maxLength: 16384
+                    type: string
+                  format:
+                    enum:
+                    - text
+                    - diff
+                    - yaml
+                    type: string
+                  truncated:
+                    type: boolean
+                required:
+                - content
+                - format
                 type: object
               requestSHA256:
                 description: RequestSHA256 covers method, request URI, forwarded operation

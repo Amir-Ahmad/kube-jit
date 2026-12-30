@@ -60,4 +60,4 @@ args: [patch, configmap, example, --type=merge, -p, '{"data":{"test":"approved"}
 | --- | --- | --- |
 | `PROXY_NAMESPACE` | Pod namespace in the release | Required for gateways, requests and leader election. |
 | `REQUEST_RETENTION` | `24h` | Keep completed requests for this duration. `0` disables cleanup. |
-| `ENABLE_EDIT_PREVIEWS` | `true` | Include diffs in manual PUT and PATCH requests. Keep cleanup enabled to limit etcd usage. |
+| `ENABLE_PREVIEWS` | `true` | Include CREATE, UPDATE, PATCH, DELETE and EXEC previews in manual requests. Keep cleanup enabled to limit etcd usage. |

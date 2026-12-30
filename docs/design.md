@@ -17,7 +17,7 @@
 
 ## Approvals
 
-For a manual policy without an active timed approval, the proxy creates a `JITAccessRequest` and holds the original HTTP request open for up to two minutes. The controller sends the request through the configured approval gateway and records the decision. PUT and PATCH requests can include a preview of the changes.
+For a manual policy without an active timed approval, the proxy creates a `JITAccessRequest` and holds the original HTTP request open for up to two minutes. The controller sends the request through the configured approval gateway and records the decision. When `ENABLE_PREVIEWS=true`, a preview of the change is shown where possible.
 
 The approver can choose to:
 - Approve once - authorise only the waiting request, not a retry, even if identical.
@@ -36,5 +36,5 @@ A timed approval applies only to the requesting ServiceAccount and the approved 
 - JITApprovalGateway (proxy namespace): configures the approval provider and who can approve requests. Telegram is currently the only supported provider.
 
 ## Out of scope
-- Streaming operations other than watch (exec, attach, port-forward, following logs).
+- Exec with stdin or TTY, SPDY, attach, port-forward and following logs.
 - Custom authorisation engines beyond Kubernetes RBAC.

@@ -193,11 +193,16 @@ func promptText(q *jit.JITAccessRequest) string {
 		icon = "🗑️"
 	}
 	heading := fmt.Sprintf("%s <b>%s</b> %s", icon, promptValue(strings.ToUpper(s.Verb)), target(s))
+	// Exec must show every argument. Telegram limits text after HTML parsing.
+	if s.Verb == "exec" && s.Preview != nil {
+		heading += "\n<code>" + html.EscapeString(s.Preview.Content) + "</code>"
+		s.Preview = nil
+	}
 	details := fmt.Sprintf("\n\n<b>Caller:</b> <code>%s/%s</code>\n<b>Policy:</b> <code>%s</code>\n<b>Run as:</b> <code>%s/%s</code>\n\n⏳ Expires <tg-time unix=\"%d\" format=\"r\">at %s UTC</tg-time>",
 		promptValue(s.Caller.Namespace), promptValue(s.Caller.Name),
 		promptValue(s.PolicyRef.Name), promptValue(s.ExecutionServiceAccount.Namespace), promptValue(s.ExecutionServiceAccount.Name),
 		s.ExpiresAt.Unix(), s.ExpiresAt.UTC().Format(time.TimeOnly))
-	return heading + renderPreview(s.EditPreview, 4096-len(heading)-len(details)) + details
+	return heading + renderPreview(s.Preview, 4096-len(heading)-len(details)) + details
 }
 
 // Send posts the approval prompt and returns its receipt for request status.

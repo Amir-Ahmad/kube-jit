@@ -30,13 +30,11 @@ func TestSendPreview(t *testing.T) {
 		Method:                  "PUT",
 		Verb:                    "update",
 		Path:                    "/apis/apps/v1/namespaces/paseo/deployments/paseo-manual",
-		EditPreview: &jit.EditDiff{Changes: []jit.FieldChange{
-			{Op: "add", Path: "/metadata/annotations/example.org~1owner", After: `"platform"`},
-			{Op: "remove", Path: "/metadata/annotations/example.org~1temporary", Before: `"true"`},
-			{Op: "change", Path: "/spec/replicas", Before: "3", After: "5"},
-			{Op: "change", Path: "/spec/template/spec/containers/0/image", Before: `"paseo:v1.2"`, After: `"paseo:v1.3"`},
-			{Op: "change", Path: "/spec/template/spec/containers/0/resources/limits/memory", Before: `"512Mi"`, After: `"1Gi"`},
-		}},
+		Preview: &jit.RequestPreview{Format: "diff", Content: `+ metadata.annotations["example.org/owner"]: "platform"
+- metadata.annotations["example.org/temporary"]: "true"
+~ spec.replicas: 3 → 5
+~ spec.template.spec.containers[0].image: "paseo:v1.2" → "paseo:v1.3"
+~ spec.template.spec.containers[0].resources.limits.memory: "512Mi" → "1Gi"`},
 		RequestSHA256: strings.Repeat("0123456789abcdef", 4),
 		ExpiresAt:     metav1.NewTime(time.Now().Add(2 * time.Minute)),
 	}

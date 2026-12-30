@@ -15,15 +15,15 @@ import (
 func TestLoadConfig(t *testing.T) {
 	t.Setenv("PROXY_NAMESPACE", "proxy")
 	t.Setenv("REQUEST_RETENTION", "")
-	t.Setenv("ENABLE_EDIT_PREVIEWS", "")
+	t.Setenv("ENABLE_PREVIEWS", "")
 	c, err := loadConfig()
 	require.NoError(t, err)
-	require.Equal(t, config{Namespace: "proxy", Retention: 24 * time.Hour, EnableEditPreviews: true}, c)
+	require.Equal(t, config{Namespace: "proxy", Retention: 24 * time.Hour, EnablePreviews: true}, c)
 
-	t.Setenv("ENABLE_EDIT_PREVIEWS", "false")
+	t.Setenv("ENABLE_PREVIEWS", "false")
 	c, err = loadConfig()
 	require.NoError(t, err)
-	require.False(t, c.EnableEditPreviews)
+	require.False(t, c.EnablePreviews)
 
 	t.Setenv("REQUEST_RETENTION", "1h")
 	c, err = loadConfig()

@@ -44,6 +44,14 @@ func (f *manualProxy) pending(t *testing.T, body string) (*jit.JITAccessRequest,
 	t.Helper()
 	path := f.maps + "/demo"
 	done := f.send(t, "PATCH", path, body)
+	q := f.waitPrompt(t, done)
+	require.Equal(t, path, q.Spec.Path)
+	require.Equal(t, "patch", q.Spec.Verb)
+	return q, done
+}
+
+func (f *manualProxy) waitPrompt(t *testing.T, done <-chan proxyResponse) *jit.JITAccessRequest {
+	t.Helper()
 	var q *jit.JITAccessRequest
 	tick := time.NewTicker(25 * time.Millisecond)
 	defer tick.Stop()
@@ -51,7 +59,7 @@ func (f *manualProxy) pending(t *testing.T, body string) (*jit.JITAccessRequest,
 	for q == nil {
 		select {
 		case res := <-done:
-			t.Fatalf("proxy returned before decision: HTTP %d (%v)", res.code, res.err)
+			t.Fatalf("proxy returned before decision: HTTP %d (%v): %s", res.code, res.err, res.body)
 		case <-deadline:
 			t.Fatalf("no pending prompt for %s", f.policy.Name)
 		case <-tick.C:
@@ -69,10 +77,8 @@ func (f *manualProxy) pending(t *testing.T, body string) (*jit.JITAccessRequest,
 	require.Equal(t, f.bot.account, q.Status.Prompt.AccountID)
 	require.Equal(t, f.caller.UID, q.Spec.CallerUID)
 	require.Equal(t, f.policy.Generation, q.Spec.PolicyRef.Generation)
-	require.Equal(t, path, q.Spec.Path)
-	require.Equal(t, "patch", q.Spec.Verb)
 	require.Len(t, q.Spec.RequestSHA256, 64)
-	return q, done
+	return q
 }
 
 func (f *manualProxy) decision(t *testing.T, q *jit.JITAccessRequest, want string) {
